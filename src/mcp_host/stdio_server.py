@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 from mcp_host.host import MCPHost
+from mcp_host.schema_utils import schema_from_handler
 
 
 _JSON_RPC_VERSION = "2.0"
@@ -99,14 +100,12 @@ class StdioMCPServer:
                 for capability_name in self._host.list_capabilities(plugin_name):
                     name = self._tool_name(plugin_name, capability_name)
                     description = f"{plugin_description} ({plugin_name}.{capability_name})"
+                    handler = self._host.get_capability_handler(plugin_name, capability_name)
                     tools.append(
                         {
                             "name": name,
                             "description": description.strip(),
-                            "inputSchema": {
-                                "type": "object",
-                                "additionalProperties": True,
-                            },
+                            "inputSchema": schema_from_handler(handler),
                         }
                     )
             return {"tools": tools}

@@ -47,6 +47,15 @@ class MCPHost:
             raise ValueError(f"Plugin '{plugin_name}' is not registered.")
         return plugin.description
 
+    def get_capability_handler(self, plugin_name: str, capability_name: str) -> Callable[..., Any]:
+        plugin_caps = self._capabilities.get(plugin_name)
+        if not plugin_caps:
+            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+        handler = plugin_caps.get(capability_name)
+        if handler is None:
+            raise ValueError(f"Capability '{capability_name}' not found on plugin '{plugin_name}'.")
+        return handler
+
     def list_capabilities(self, plugin_name: str) -> list[str]:
         if plugin_name not in self._plugins:
             raise ValueError(f"Plugin '{plugin_name}' is not registered.")

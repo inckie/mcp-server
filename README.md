@@ -9,6 +9,9 @@ A lightweight Python app that hosts MCP servers as plugins.
 - First built-in control plugin (`mcp_host.plugins.host_control`) that exposes:
   - `get_version`
   - `list_plugins`
+- Date/Time plugin (`mcp_host.plugins.datetime_plugin`) that exposes:
+  - `now`
+  - `diff`
 - Miami MetroMover plugin (`mcp_host.plugins.miami_metromover`) that exposes:
   - `list_stations`
   - `list_loops`
