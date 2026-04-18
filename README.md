@@ -12,6 +12,9 @@ A lightweight Python app that hosts MCP servers as plugins.
 - Date/Time plugin (`mcp_host.plugins.datetime_plugin`) that exposes:
   - `now`
   - `diff`
+- Weather plugin (`mcp_host.plugins.weather`) that exposes:
+  - `get_current_weather`
+  - `get_hourly_forecast`
 - Miami MetroMover plugin (`mcp_host.plugins.miami_metromover`) that exposes:
   - `list_stations`
   - `list_loops`
@@ -118,6 +121,9 @@ Exposed MCP tools are generated from plugin capabilities using this naming patte
 
 MetroMover tool names:
 
+- `weather.get_current_weather`
+- `weather.get_hourly_forecast`
+
 - `miami_metromover.list_stations`
 - `miami_metromover.list_loops`
 - `miami_metromover.get_trains`
@@ -126,6 +132,9 @@ MetroMover tool names:
 - `miami_metromover.find_nearest_station`
 
 Example `tools/call` arguments:
+
+- `weather.get_current_weather`: `{ "latitude": 25.7743, "longitude": -80.1937 }`
+- `weather.get_hourly_forecast`: `{ "latitude": 25.7743, "longitude": -80.1937, "hours": 24 }`
 
 - `miami_metromover.get_trains`: `{ "train_id": "943" }`
 - `miami_metromover.get_station_arrivals`: `{ "station_id": "GVT" }`
