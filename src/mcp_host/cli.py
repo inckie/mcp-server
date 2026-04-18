@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+
+from mcp_host import __version__
+from mcp_host.host import MCPHost
+from mcp_host.http_server import HttpMCPServer
+from mcp_host.plugin_loader import PluginLoader
+from mcp_host.stdio_server import StdioMCPServer
+
+
+def build_host() -> MCPHost:
+    host = MCPHost(version=__version__)
+    PluginLoader().load_into(host)
+    return host
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="MCP host app")
+    subparsers = parser.add_subparsers(dest="command")
+
+    subparsers.add_parser("version", help="Show application version")
+    subparsers.add_parser("plugins", help="List loaded plugins")
+    subparsers.add_parser("serve", help="Run MCP stdio server")
+    http_parser = subparsers.add_parser("serve-http", help="Run MCP HTTP server")
+    http_parser.add_argument("--host", default="127.0.0.1", help="Bind host")
+    http_parser.add_argument("--port", type=int, default=8000, help="Bind port")
+    http_parser.add_argument("--path", default="/mcp", help="MCP endpoint path")
+
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    host = build_host()
+
+    if args.command == "version":
+        print(host.invoke("host_control", "get_version"))
+        return 0
+
+    if args.command == "plugins":
+        for plugin_name in host.invoke("host_control", "list_plugins"):
+            print(plugin_name)
+        return 0
+
+    if args.command == "serve":
+        StdioMCPServer(host).serve_forever()
+        return 0
+
+    if args.command == "serve-http":
+        mcp_server = StdioMCPServer(host)
+        HttpMCPServer(
+            mcp_server,
+            host=args.host,
+            port=args.port,
+            path=args.path,
+        ).serve_forever()
+        return 0
+
+    parser.print_help()
+    return 1
+

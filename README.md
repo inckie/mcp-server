@@ -1,0 +1,145 @@
+# MCP Host
+
+A lightweight Python app that hosts MCP servers as plugins.
+
+## What is included
+
+- Plugin-based host runtime under `src/mcp_host/`
+- Dynamic plugin loader (`mcp_host.plugin_loader`)
+- First built-in control plugin (`mcp_host.plugins.host_control`) that exposes:
+  - `get_version`
+  - `list_plugins`
+- Miami MetroMover plugin (`mcp_host.plugins.miami_metromover`) that exposes:
+  - `list_stations`
+  - `list_loops`
+  - `get_trains`
+  - `get_station_arrivals`
+  - `get_loop_svg`
+  - `find_nearest_station`
+- CLI commands:
+  - `version`
+  - `plugins`
+  - `serve`
+  - `serve-http`
+
+## Quick start
+
+```powershell
+python -m pip install -e .[dev]
+python -m mcp_host version
+python -m mcp_host plugins
+```
+
+Run as an MCP stdio server:
+
+```powershell
+python -m mcp_host serve
+```
+
+Run as an MCP HTTP server (for URL-based clients):
+
+```powershell
+python -m mcp_host serve-http --host 127.0.0.1 --port 8000 --path /mcp
+```
+
+You can also run through the script entrypoint:
+
+```powershell
+mcp-host version
+mcp-host plugins
+mcp-host serve
+mcp-host serve-http --host 127.0.0.1 --port 8000 --path /mcp
+```
+
+## LM Studio config
+
+Use process mode and point to this project as the working directory:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host": {
+      "command": "python",
+      "args": ["-m", "mcp_host", "serve"],
+      "cwd": "D:\\Work\\Tools\\AI\\MCP"
+    }
+  }
+}
+```
+
+Alternative module entrypoint:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host": {
+      "command": "python",
+      "args": ["-m", "mcp_host.serve_stdio"],
+      "cwd": "D:\\Work\\Tools\\AI\\MCP"
+    }
+  }
+}
+```
+
+If your LM Studio setup supports URL-based MCP servers, you can run this app yourself
+and point LM Studio at the HTTP endpoint:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host-http": {
+      "url": "http://127.0.0.1:8000/mcp"
+    }
+  }
+}
+```
+
+Optional headers are supported by LM Studio config and passed through by the client:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host-http": {
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer <TOKEN>"
+      }
+    }
+  }
+}
+```
+
+Exposed MCP tools are generated from plugin capabilities using this naming pattern:
+
+- `<plugin>.<capability>`
+
+MetroMover tool names:
+
+- `miami_metromover.list_stations`
+- `miami_metromover.list_loops`
+- `miami_metromover.get_trains`
+- `miami_metromover.get_station_arrivals`
+- `miami_metromover.get_loop_svg`
+- `miami_metromover.find_nearest_station`
+
+Example `tools/call` arguments:
+
+- `miami_metromover.get_trains`: `{ "train_id": "943" }`
+- `miami_metromover.get_station_arrivals`: `{ "station_id": "GVT" }`
+- `miami_metromover.get_loop_svg`: `{ "loop_id": "INN" }`
+- `miami_metromover.find_nearest_station`: `{ "latitude": 25.7759, "longitude": -80.1961 }`
+- `miami_metromover.find_nearest_station` (with limit): `{ "latitude": 25.7759, "longitude": -80.1961, "max_distance_km": 0.5 }`
+
+## Plugin contract
+
+Each plugin module should expose a callable `get_plugin()` returning a `Plugin` instance.
+The plugin's `register(host)` method can attach capabilities to the host via:
+
+- `host.register_capability(plugin_name, capability_name, handler)`
+
+## Tests
+
+```powershell
+pytest
+```
+

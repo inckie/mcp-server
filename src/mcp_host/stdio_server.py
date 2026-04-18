@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from typing import Any, BinaryIO
+
+from mcp_host.host import MCPHost
+
+
+_JSON_RPC_VERSION = "2.0"
+_MCP_PROTOCOL_VERSION = "2024-11-05"
+
+
+@dataclass(frozen=True)
+class JsonRpcError(Exception):
+    code: int
+    message: str
+    data: Any = None
+
+
+class StdioMCPServer:
+    def __init__(self, host: MCPHost, server_name: str = "mcp-host") -> None:
+        self._host = host
+        self._server_name = server_name
+
+    def serve_forever(
+        self,
+        stdin: BinaryIO | None = None,
+        stdout: BinaryIO | None = None,
+    ) -> None:
+        in_stream = stdin if stdin is not None else sys.stdin.buffer
+        out_stream = stdout if stdout is not None else sys.stdout.buffer
+
+        while True:
+            message = self._read_message(in_stream)
+            if message is None:
+                return
+
+            response = self.process_message(message)
+            if response is not None:
+                self._write_message(out_stream, response)
+
+    def process_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        request_id = message.get("id")
+        method = message.get("method")
+
+        if not isinstance(method, str):
+            if request_id is None:
+                return None
+            return self._error_response(request_id, -32600, "Invalid request")
+
+        try:
+            result = self._dispatch(method, message.get("params") or {})
+        except JsonRpcError as err:
+            if request_id is None:
+                return None
+            return self._error_response(request_id, err.code, err.message, err.data)
+        except Exception as err:
+            if request_id is None:
+                return None
+            return self._error_response(request_id, -32000, f"Server error: {err}")
+
+        # Notifications do not get responses.
+        if request_id is None:
+            return None
+
+        return {
+            "jsonrpc": _JSON_RPC_VERSION,
+            "id": request_id,
+            "result": result,
+        }
+
+    def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "initialize":
+            return {
+                "protocolVersion": _MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": {
+                        "listChanged": False,
+                    }
+                },
+                "serverInfo": {
+                    "name": self._server_name,
+                    "version": self._host.version,
+                },
+            }
+
+        if method == "notifications/initialized":
+            return {}
+
+        if method == "ping":
+            return {}
+
+        if method == "tools/list":
+            tools: list[dict[str, Any]] = []
+            for plugin_name in self._host.list_plugins():
+                plugin_description = self._host.get_plugin_description(plugin_name)
+                for capability_name in self._host.list_capabilities(plugin_name):
+                    name = self._tool_name(plugin_name, capability_name)
+                    description = f"{plugin_description} ({plugin_name}.{capability_name})"
+                    tools.append(
+                        {
+                            "name": name,
+                            "description": description.strip(),
+                            "inputSchema": {
+                                "type": "object",
+                                "additionalProperties": True,
+                            },
+                        }
+                    )
+            return {"tools": tools}
+
+        if method == "tools/call":
+            tool_name = params.get("name")
+            if not isinstance(tool_name, str):
+                raise JsonRpcError(-32602, "Invalid params: 'name' must be a string")
+
+            plugin_name, capability_name = self._parse_tool_name(tool_name)
+            arguments = params.get("arguments", {})
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                raise JsonRpcError(
+                    -32602,
+                    "Invalid params: 'arguments' must be an object",
+                )
+
+            try:
+                result = self._host.invoke(plugin_name, capability_name, **arguments)
+            except ValueError as err:
+                raise JsonRpcError(-32602, str(err)) from err
+            except TypeError as err:
+                raise JsonRpcError(-32602, f"Invalid tool arguments: {err}") from err
+
+            return {"content": [{"type": "text", "text": self._to_text(result)}]}
+
+        raise JsonRpcError(-32601, f"Method not found: {method}")
+
+    def _to_text(self, result: Any) -> str:
+        if isinstance(result, str):
+            return result
+        try:
+            return json.dumps(result)
+        except TypeError:
+            return str(result)
+
+    def _tool_name(self, plugin_name: str, capability_name: str) -> str:
+        return f"{plugin_name}.{capability_name}"
+
+    def _parse_tool_name(self, name: str) -> tuple[str, str]:
+        if "." not in name:
+            raise JsonRpcError(
+                -32602,
+                "Invalid params: tool name must be in '<plugin>.<capability>' format",
+            )
+        plugin_name, capability_name = name.split(".", 1)
+        if not plugin_name or not capability_name:
+            raise JsonRpcError(
+                -32602,
+                "Invalid params: tool name must be in '<plugin>.<capability>' format",
+            )
+        return plugin_name, capability_name
+
+    def _read_message(self, stream: BinaryIO) -> dict[str, Any] | None:
+        content_length: int | None = None
+
+        while True:
+            line = stream.readline()
+            if not line:
+                return None
+            if line in (b"\r\n", b"\n"):
+                break
+
+            key, sep, value = line.decode("utf-8").partition(":")
+            if sep != ":":
+                continue
+            if key.strip().lower() == "content-length":
+                content_length = int(value.strip())
+
+        if content_length is None:
+            raise JsonRpcError(-32600, "Missing Content-Length header")
+
+        payload = stream.read(content_length)
+        if len(payload) != content_length:
+            return None
+
+        return json.loads(payload.decode("utf-8"))
+
+    def _write_message(self, stream: BinaryIO, message: dict[str, Any]) -> None:
+        body = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        stream.write(header)
+        stream.write(body)
+        stream.flush()
+
+    def _error_response(
+        self,
+        request_id: Any,
+        code: int,
+        message: str,
+        data: Any = None,
+    ) -> dict[str, Any]:
+        error: dict[str, Any] = {
+            "code": code,
+            "message": message,
+        }
+        if data is not None:
+            error["data"] = data
+        return {
+            "jsonrpc": _JSON_RPC_VERSION,
+            "id": request_id,
+            "error": error,
+        }
+
+
