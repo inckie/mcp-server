@@ -44,7 +44,7 @@ def test_optional_float_param() -> None:
 
     assert schema["properties"]["latitude"] == {"type": "number"}
     assert schema["properties"]["longitude"] == {"type": "number"}
-    # Optional[float] -> number, not required
+    # Optional[float] with default=None -> number, with default, and NOT required
     assert schema["properties"]["max_distance_km"] == {"type": "number", "default": None}
     assert "max_distance_km" not in schema.get("required", [])
     assert "latitude" in schema["required"]

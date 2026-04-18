@@ -41,9 +41,14 @@ def schema_from_handler(handler: Callable[..., Any]) -> dict[str, Any]:
         prop: dict[str, Any] = {}
         prop.update(json_type_info)
 
+        # Parameter is required if:
+        # 1. It has no default value AND
+        # 2. Its type is not Optional (X | None)
+        is_optional = _is_optional_type(annotation)
+
         if param.default is not inspect.Parameter.empty:
             prop["default"] = param.default
-        else:
+        elif not is_optional:
             required.append(param_name)
 
         doc_desc = _extract_param_doc(handler, param_name)
@@ -56,6 +61,18 @@ def schema_from_handler(handler: Callable[..., Any]) -> dict[str, Any]:
     if required:
         schema["required"] = required
     return schema
+
+
+def _is_optional_type(annotation: Any) -> bool:
+    """Check if annotation is Optional (X | None or Union[X, None])."""
+    if annotation is inspect.Parameter.empty:
+        return False
+    origin = get_origin(annotation)
+    is_union = origin is Union or isinstance(annotation, types.UnionType)
+    if not is_union:
+        return False
+    args = get_args(annotation)
+    return type(None) in args
 
 
 def _annotation_to_json_type(annotation: Any) -> dict[str, Any]:

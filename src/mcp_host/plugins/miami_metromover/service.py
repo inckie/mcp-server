@@ -86,6 +86,9 @@ class MiamiMetroMoverService:
             _CACHE_TTL_SECONDS
         )
     def get_trains(self, train_id: str | None = None) -> list[dict[str, object]]:
+        # Handle string "null" from MCP clients that serialize None as "null"
+        if train_id == "null":
+            train_id = None
         query = urlencode({"TrainID": train_id}) if train_id else ""
         url = f"{_API_ROOT}/MoverTrains/"
         if query:
