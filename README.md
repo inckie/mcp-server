@@ -45,7 +45,7 @@ python -m mcp_host serve
 Run as an MCP HTTP server (for URL-based clients):
 
 ```powershell
-python -m mcp_host serve-http --host 127.0.0.1 --port 8000 --path /mcp
+python -m mcp_host serve-http --host 0.0.0.0 --port 8000 --path /mcp
 ```
 
 You can also run through the script entrypoint:
@@ -54,7 +54,7 @@ You can also run through the script entrypoint:
 mcp-host version
 mcp-host plugins
 mcp-host serve
-mcp-host serve-http --host 127.0.0.1 --port 8000 --path /mcp
+mcp-host serve-http --host 0.0.0.0 --port 8000 --path /mcp
 ```
 
 ## LM Studio config

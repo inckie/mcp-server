@@ -24,7 +24,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     subparsers.add_parser("plugins", help="List loaded plugins")
     subparsers.add_parser("serve", help="Run MCP stdio server")
     http_parser = subparsers.add_parser("serve-http", help="Run MCP HTTP server")
-    http_parser.add_argument("--host", default="127.0.0.1", help="Bind host")
+    http_parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Bind host (default: all interfaces)",
+    )
     http_parser.add_argument("--port", type=int, default=8000, help="Bind port")
     http_parser.add_argument("--path", default="/mcp", help="MCP endpoint path")
 
