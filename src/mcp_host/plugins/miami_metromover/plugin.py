@@ -6,30 +6,6 @@ from mcp_host.host import MCPHost
 from mcp_host.plugin_api import Plugin
 from mcp_host.plugins.miami_metromover.service import MiamiMetroMoverService
 
-_STATIONS = {
-    "OMN": "Adrienne Arsht Center",
-    "BYP": "Bayfront Park",
-    "BLK": "Brickell",
-    "EIS": "Brickell City Centre (Eighth Street)",
-    "CNT": "College North",
-    "CBY": "College/Bayside",
-    "ELS": "Eleventh Street",
-    "FFS": "Fifth Street",
-    "FIN": "Financial District",
-    "FSS": "First Street",
-    "FRT": "Freedom Tower",
-    "GVT": "Government Center",
-    "KNC": "Knight Center",
-    "MAV": "Miami Avenue",
-    "BCP": "Museum Park",
-    "PKW": "Park West",
-    "RVW": "Riverwalk",
-    "SCB": "School Board",
-    "TSP": "Tenth Street/Promenade",
-    "THS": "Third Street",
-    "ASP": "Wilkie D. Ferguson, Jr.",
-}
-
 
 class MiamiMetroMoverPlugin(Plugin):
     name = "miami_metromover"
@@ -54,11 +30,8 @@ class MiamiMetroMoverPlugin(Plugin):
             self.find_nearest_station,
         )
 
-    def list_stations(self) -> list[dict[str, str]]:
-        return [
-            {"id": station_id, "title": title}
-            for station_id, title in sorted(_STATIONS.items())
-        ]
+    def list_stations(self) -> list[dict[str, object]]:
+        return self._service.get_stations()
 
     def get_trains(self, train_id: str | None = None) -> list[dict[str, object]]:
         return self._service.get_trains(train_id=train_id)
@@ -68,12 +41,18 @@ class MiamiMetroMoverPlugin(Plugin):
 
     def get_station_arrivals(self, station_id: str) -> dict[str, object]:
         normalized = station_id.strip().upper()
-        if normalized not in _STATIONS:
+        stations = self._service.get_stations()
+        station_titles = {
+            str(station.get("id", "")).upper(): str(station.get("title", ""))
+            for station in stations
+            if station.get("id")
+        }
+        if normalized not in station_titles:
             raise ValueError(f"Unknown station_id '{station_id}'.")
 
         return {
             "stationId": normalized,
-            "stationTitle": _STATIONS[normalized],
+            "stationTitle": station_titles[normalized],
             "arrivals": self._service.get_station_arrivals(normalized),
         }
 
