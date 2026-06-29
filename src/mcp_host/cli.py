@@ -36,6 +36,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "-c",
         help="Path to the MCP configuration JSON file",
     )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Launch control panel UI",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("version", help="Show application version")
@@ -67,17 +72,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "serve":
-        StdioMCPServer(host).serve_forever()
+        if args.ui:
+            import threading
+            from mcp_host.ui import run_ui
+            server = StdioMCPServer(host)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            run_ui(host)
+        else:
+            StdioMCPServer(host).serve_forever()
         return 0
 
     if args.command == "serve-http":
         mcp_server = StdioMCPServer(host)
-        HttpMCPServer(
+        http_server = HttpMCPServer(
             mcp_server,
             host=args.host,
             port=args.port,
             path=args.path,
-        ).serve_forever()
+        )
+        if args.ui:
+            import threading
+            from mcp_host.ui import run_ui
+            t = threading.Thread(target=http_server.serve_forever, daemon=True)
+            t.start()
+            run_ui(host)
+        else:
+            http_server.serve_forever()
         return 0
 
     parser.print_help()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import threading
 from typing import Any
 
 from mcp_host.plugin_api import CapabilityHandler, Plugin
@@ -12,19 +13,28 @@ class MCPHost:
         self._plugins: dict[str, Plugin] = {}
         self._capabilities: dict[str, dict[str, CapabilityHandler]] = {}
 
-    def register_plugin(self, plugin: Plugin) -> None:
-        if plugin.name in self._plugins:
-            raise ValueError(f"Plugin '{plugin.name}' is already registered.")
+        self._disabled_plugins: set[str] = set()
+        self._disabled_tools: set[tuple[str, str]] = set()
+        self._plugin_call_counts: dict[str, int] = {}
+        self._tool_call_counts: dict[tuple[str, str], int] = {}
+        self._broken_plugins: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
 
-        self._plugins[plugin.name] = plugin
-        self._capabilities.setdefault(plugin.name, {})
+    def register_plugin(self, plugin: Plugin) -> None:
+        with self._lock:
+            if plugin.name in self._plugins:
+                raise ValueError(f"Plugin '{plugin.name}' is already registered.")
+
+            self._plugins[plugin.name] = plugin
+            self._capabilities.setdefault(plugin.name, {})
 
         try:
             plugin.register(self)
         except Exception:
-            # Keep the registry consistent when plugin setup fails.
-            self._capabilities.pop(plugin.name, None)
-            self._plugins.pop(plugin.name, None)
+            with self._lock:
+                # Keep the registry consistent when plugin setup fails.
+                self._capabilities.pop(plugin.name, None)
+                self._plugins.pop(plugin.name, None)
             raise
 
     def register_capability(
@@ -33,33 +43,42 @@ class MCPHost:
         capability_name: str,
         handler: Callable[..., Any],
     ) -> None:
-        if plugin_name not in self._plugins:
-            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
 
-        self._capabilities.setdefault(plugin_name, {})[capability_name] = handler
+            self._capabilities.setdefault(plugin_name, {})[capability_name] = handler
 
     def list_plugins(self) -> list[str]:
-        return list(self._plugins.keys())
+        with self._lock:
+            return [p for p in self._plugins.keys() if p not in self._disabled_plugins]
 
     def get_plugin_description(self, plugin_name: str) -> str:
-        plugin = self._plugins.get(plugin_name)
-        if plugin is None:
-            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
-        return plugin.description
+        with self._lock:
+            if plugin_name in self._broken_plugins:
+                return f"Failed to connect (broken). Configuration: {self._broken_plugins[plugin_name]}"
+            plugin = self._plugins.get(plugin_name)
+            if plugin is None:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            return plugin.description
 
     def get_capability_handler(self, plugin_name: str, capability_name: str) -> Callable[..., Any]:
-        plugin_caps = self._capabilities.get(plugin_name)
-        if not plugin_caps:
-            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
-        handler = plugin_caps.get(capability_name)
-        if handler is None:
-            raise ValueError(f"Capability '{capability_name}' not found on plugin '{plugin_name}'.")
-        return handler
+        with self._lock:
+            plugin_caps = self._capabilities.get(plugin_name)
+            if not plugin_caps:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            handler = plugin_caps.get(capability_name)
+            if handler is None:
+                raise ValueError(f"Capability '{capability_name}' not found on plugin '{plugin_name}'.")
+            return handler
 
     def list_capabilities(self, plugin_name: str) -> list[str]:
-        if plugin_name not in self._plugins:
-            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
-        return list(self._capabilities.get(plugin_name, {}).keys())
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            if plugin_name in self._disabled_plugins:
+                return []
+            return [c for c in self._capabilities.get(plugin_name, {}).keys() if (plugin_name, c) not in self._disabled_tools]
 
     def invoke(
         self,
@@ -68,15 +87,90 @@ class MCPHost:
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        plugin_caps = self._capabilities.get(plugin_name)
-        if not plugin_caps:
-            raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            if plugin_name in self._disabled_plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is disabled.")
 
-        handler = plugin_caps.get(capability_name)
-        if handler is None:
-            raise ValueError(
-                f"Capability '{capability_name}' not found on plugin '{plugin_name}'."
-            )
+            plugin_caps = self._capabilities.get(plugin_name)
+            if not plugin_caps:
+                raise ValueError(f"Plugin '{plugin_name}' has no capabilities registered.")
+
+            handler = plugin_caps.get(capability_name)
+            if handler is None:
+                raise ValueError(
+                    f"Capability '{capability_name}' not found on plugin '{plugin_name}'."
+                )
+            if (plugin_name, capability_name) in self._disabled_tools:
+                raise ValueError(
+                    f"Capability '{capability_name}' on plugin '{plugin_name}' is disabled."
+                )
+
+            # Record call counts
+            self._plugin_call_counts[plugin_name] = self._plugin_call_counts.get(plugin_name, 0) + 1
+            self._tool_call_counts[(plugin_name, capability_name)] = self._tool_call_counts.get((plugin_name, capability_name), 0) + 1
 
         return handler(*args, **kwargs)
 
+    # UI State Management Methods
+    def enable_plugin(self, plugin_name: str) -> None:
+        with self._lock:
+            self._disabled_plugins.discard(plugin_name)
+
+    def disable_plugin(self, plugin_name: str) -> None:
+        with self._lock:
+            self._disabled_plugins.add(plugin_name)
+
+    def is_plugin_enabled(self, plugin_name: str) -> bool:
+        with self._lock:
+            return plugin_name not in self._disabled_plugins
+
+    def enable_capability(self, plugin_name: str, capability_name: str) -> None:
+        with self._lock:
+            self._disabled_tools.discard((plugin_name, capability_name))
+
+    def disable_capability(self, plugin_name: str, capability_name: str) -> None:
+        with self._lock:
+            self._disabled_tools.add((plugin_name, capability_name))
+
+    def is_capability_enabled(self, plugin_name: str, capability_name: str) -> bool:
+        with self._lock:
+            return (plugin_name, capability_name) not in self._disabled_tools
+
+    def get_plugin_call_count(self, plugin_name: str) -> int:
+        with self._lock:
+            return self._plugin_call_counts.get(plugin_name, 0)
+
+    def get_capability_call_count(self, plugin_name: str, capability_name: str) -> int:
+        with self._lock:
+            return self._tool_call_counts.get((plugin_name, capability_name), 0)
+
+    def get_all_registered_plugins(self) -> list[str]:
+        with self._lock:
+            all_plugins = list(self._plugins.keys())
+            for p in self._broken_plugins:
+                if p not in all_plugins:
+                    all_plugins.append(p)
+            return all_plugins
+
+    def get_all_registered_capabilities(self, plugin_name: str) -> list[str]:
+        with self._lock:
+            return list(self._capabilities.get(plugin_name, {}).keys())
+
+    # Broken Plugin State Management
+    def record_broken_plugin(self, name: str, config: dict[str, Any]) -> None:
+        with self._lock:
+            self._broken_plugins[name] = config
+
+    def remove_broken_plugin(self, name: str) -> None:
+        with self._lock:
+            self._broken_plugins.pop(name, None)
+
+    def is_plugin_broken(self, name: str) -> bool:
+        with self._lock:
+            return name in self._broken_plugins
+
+    def get_broken_plugin_config(self, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._broken_plugins.get(name)

@@ -182,6 +182,25 @@ Example `tools/call` arguments:
 - `miami_metromover.find_nearest_station`: `{ "latitude": 25.7759, "longitude": -80.1961 }`
 - `miami_metromover.find_nearest_station` (with limit): `{ "latitude": 25.7759, "longitude": -80.1961, "max_distance_km": 0.5 }`
 
+
+## Control Panel UI
+
+You can launch a graphical control panel alongside the MCP server (either stdio or HTTP mode) by providing the `--ui` command-line argument.
+
+```powershell
+# Run MCP stdio server with Control Panel
+mcp-host --ui serve
+
+# Run MCP HTTP server with Control Panel
+mcp-host --ui serve-http --port 8000
+```
+
+The control panel allows you to:
+* View all registered plugins and their capabilities/tools.
+* Enable or disable individual plugins and tools in real-time. Disabled tools are automatically filtered out from `tools/list` client requests and blocked during invocation.
+* View real-time call counts for each plugin and tool.
+* Inspect JSON Schemas for each capability directly.
+
 ## Plugin contract
 
 Each plugin module should expose a callable `get_plugin()` returning a `Plugin` instance.

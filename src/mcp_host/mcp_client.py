@@ -344,6 +344,52 @@ class ExternalMcpPlugin(Plugin):
             host.register_capability(self.name, tool_name, handler)
 
 
+def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bool:
+    client = None
+    try:
+        if "command" in config:
+            client = McpStdioClient(
+                command=config["command"],
+                args=config.get("args"),
+                env=config.get("env"),
+            )
+        elif "url" in config:
+            url = config["url"]
+            if "sse" in url.lower():
+                client = McpSseClient(url)
+            else:
+                client = McpHttpClient(url)
+        else:
+            return False
+
+        client.start()
+        client.call(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "mcp-host-client", "version": "0.1.0"},
+            },
+        )
+        client.send_notification("notifications/initialized")
+        
+        tools_res = client.call("tools/list")
+        tools = tools_res.get("tools", [])
+        
+        plugin = ExternalMcpPlugin(name, client, tools)
+        host.register_plugin(plugin)
+        host.remove_broken_plugin(name)
+        return True
+    except Exception as e:
+        print(f"Warning: Failed to connect to external MCP server '{name}': {e}", file=sys.stderr)
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
+        return False
+
+
 def load_external_mcp_servers(host: MCPHost, config_path: str) -> None:
     try:
         with open(config_path, "r", encoding="utf-8") as f:
@@ -354,46 +400,5 @@ def load_external_mcp_servers(host: MCPHost, config_path: str) -> None:
 
     mcp_servers = config.get("mcpServers", {})
     for name, srv_config in mcp_servers.items():
-        client = None
-        try:
-            if "command" in srv_config:
-                client = McpStdioClient(
-                    command=srv_config["command"],
-                    args=srv_config.get("args"),
-                    env=srv_config.get("env"),
-                )
-            elif "url" in srv_config:
-                url = srv_config["url"]
-                if "sse" in url.lower():
-                    client = McpSseClient(url)
-                else:
-                    client = McpHttpClient(url)
-            else:
-                print(f"Warning: Unknown server configuration for '{name}' (missing command or url).", file=sys.stderr)
-                continue
-
-            client.start()
-            # Initialize
-            client.call(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "mcp-host-client", "version": "0.1.0"},
-                },
-            )
-            client.send_notification("notifications/initialized")
-            
-            # Get tools
-            tools_res = client.call("tools/list")
-            tools = tools_res.get("tools", [])
-            
-            plugin = ExternalMcpPlugin(name, client, tools)
-            host.register_plugin(plugin)
-        except Exception as e:
-            print(f"Warning: Failed to connect to external MCP server '{name}': {e}", file=sys.stderr)
-            if client:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+        host.record_broken_plugin(name, srv_config)
+        retry_connect_server(host, name, srv_config)
