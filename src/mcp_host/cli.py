@@ -10,14 +10,32 @@ from mcp_host.plugin_loader import PluginLoader
 from mcp_host.stdio_server import StdioMCPServer
 
 
-def build_host() -> MCPHost:
+from mcp_host.mcp_client import load_external_mcp_servers
+
+
+def build_host(config_path: str | None = None) -> MCPHost:
     host = MCPHost(version=__version__)
     PluginLoader().load_into(host)
+
+    import os
+    if config_path is None:
+        config_path = "mcp_config.json"
+
+    if os.path.exists(config_path):
+        load_external_mcp_servers(host, config_path)
+    elif config_path != "mcp_config.json":
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+
     return host
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="MCP host app")
+    parser.add_argument(
+        "--config",
+        "-c",
+        help="Path to the MCP configuration JSON file",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("version", help="Show application version")
@@ -37,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 1
 
-    host = build_host()
+    host = build_host(args.config)
 
     if args.command == "version":
         print(host.invoke("host_control", "get_version"))

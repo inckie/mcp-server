@@ -132,6 +132,8 @@ class StdioMCPServer:
             except TypeError as err:
                 raise JsonRpcError(-32602, f"Invalid tool arguments: {err}") from err
 
+            if isinstance(result, dict) and "content" in result and isinstance(result["content"], list):
+                return result
             return {"content": [{"type": "text", "text": self._to_text(result)}]}
 
         raise JsonRpcError(-32601, f"Method not found: {method}")

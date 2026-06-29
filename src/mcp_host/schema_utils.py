@@ -18,6 +18,8 @@ _PY_TO_JSON: dict[type, str] = {
 
 def schema_from_handler(handler: Callable[..., Any]) -> dict[str, Any]:
     """Return a JSON Schema object describing the handler's keyword parameters."""
+    if hasattr(handler, "__mcp_schema__"):
+        return getattr(handler, "__mcp_schema__")
     sig = inspect.signature(handler)
 
     # get_type_hints() resolves string annotations (from __future__ import annotations).

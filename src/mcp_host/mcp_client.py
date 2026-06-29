@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+import urllib.parse
+import urllib.request
+
+from mcp_host.host import MCPHost
+from mcp_host.plugin_api import Plugin
+
+
+class ExternalToolHandler:
+    def __init__(self, client: Any, tool_name: str, schema: dict[str, Any], doc: str) -> None:
+        self.client = client
+        self.tool_name = tool_name
+        self.__mcp_schema__ = schema
+        self.__doc__ = doc
+
+    def __call__(self, **kwargs: Any) -> Any:
+        return self.client.call("tools/call", {"name": self.tool_name, "arguments": kwargs})
+
+
+class McpStdioClient:
+    def __init__(self, command: str, args: list[str] | None = None, env: dict[str, str] | None = None) -> None:
+        self.command = command
+        self.args = args or []
+        self.env = env
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._request_id = 0
+        self.lock = threading.Lock()
+
+    def start(self) -> None:
+        run_env = os.environ.copy()
+        if self.env:
+            run_env.update(self.env)
+        
+        self.proc = subprocess.Popen(
+            [self.command] + self.args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=run_env,
+        )
+
+    def close(self) -> None:
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+                self.proc.wait()
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.proc or not self.proc.stdin or not self.proc.stdout:
+            raise RuntimeError("Subprocess not running")
+
+        with self.lock:
+            self._request_id += 1
+            req_id = self._request_id
+            request = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": params or {},
+            }
+            try:
+                self._write_message(self.proc.stdin, request)
+            except Exception as e:
+                raise RuntimeError(f"Failed to write to subprocess stdin: {e}") from e
+
+            while True:
+                response = self._read_message(self.proc.stdout)
+                if response is None:
+                    raise RuntimeError("Subprocess disconnected")
+                if response.get("id") == req_id:
+                    if "error" in response:
+                        raise RuntimeError(f"Error from server: {response['error']}")
+                    return response.get("result", {})
+
+    def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
+        if not self.proc or not self.proc.stdin:
+            raise RuntimeError("Subprocess not running")
+
+        with self.lock:
+            request = {
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params or {},
+            }
+            try:
+                self._write_message(self.proc.stdin, request)
+            except Exception as e:
+                raise RuntimeError(f"Failed to write notification to subprocess stdin: {e}") from e
+
+    def _read_message(self, stream: Any) -> dict[str, Any] | None:
+        content_length = None
+        while True:
+            line = stream.readline()
+            if not line:
+                return None
+            line_str = line.decode("utf-8").strip()
+            if not line_str:
+                break
+            key, sep, value = line_str.partition(":")
+            if sep == ":" and key.strip().lower() == "content-length":
+                try:
+                    content_length = int(value.strip())
+                except ValueError:
+                    pass
+        if content_length is None:
+            return None
+        payload = stream.read(content_length)
+        if len(payload) != content_length:
+            return None
+        return json.loads(payload.decode("utf-8"))
+
+    def _write_message(self, stream: Any, message: dict[str, Any]) -> None:
+        body = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        stream.write(header)
+        stream.write(body)
+        stream.flush()
+
+
+class McpSseClient:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.post_url: str | None = None
+        self.response_queues: dict[int, queue.Queue[dict[str, Any]]] = {}
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+        self.running = False
+        self._request_id = 0
+
+    def start(self) -> None:
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        
+        start_time = time.time()
+        while self.post_url is None:
+            if not self.thread.is_alive():
+                raise RuntimeError(f"SSE connection to {self.url} failed or closed immediately.")
+            if time.time() - start_time > 10:
+                self.close()
+                raise TimeoutError(f"Timeout waiting for endpoint event from SSE server: {self.url}")
+            time.sleep(0.05)
+
+    def close(self) -> None:
+        self.running = False
+
+    def _run(self) -> None:
+        try:
+            req = urllib.request.Request(self.url, headers={"Accept": "text/event-stream"})
+            with urllib.request.urlopen(req, timeout=30) as response:
+                current_event = None
+                current_data = []
+                while self.running:
+                    line = response.readline()
+                    if not line:
+                        break
+                    line_str = line.decode("utf-8").strip()
+                    if not line_str:
+                        if current_data or current_event:
+                            self._process_event(current_event, "\n".join(current_data))
+                        current_event = None
+                        current_data = []
+                        continue
+                    
+                    if line_str.startswith(":"):
+                        continue
+                    
+                    if line_str.startswith("event:"):
+                        current_event = line_str[len("event:"):].strip()
+                    elif line_str.startswith("data:"):
+                        current_data.append(line_str[len("data:"):].strip())
+        except Exception:
+            pass
+        finally:
+            self.running = False
+
+    def _process_event(self, event: str | None, data: str) -> None:
+        if event == "endpoint":
+            self.post_url = urllib.parse.urljoin(self.url, data)
+        elif event == "message" or event is None:
+            try:
+                msg = json.loads(data)
+                if isinstance(msg, dict) and "id" in msg:
+                    msg_id = msg["id"]
+                    with self.lock:
+                        q = self.response_queues.get(msg_id)
+                    if q is not None:
+                        q.put(msg)
+            except Exception:
+                pass
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.post_url is None:
+            raise RuntimeError("SSE client not initialized or connected")
+
+        with self.lock:
+            self._request_id += 1
+            req_id = self._request_id
+            q = queue.Queue()
+            self.response_queues[req_id] = q
+
+        request_body = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params or {},
+        }
+        
+        try:
+            req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
+            req = urllib.request.Request(
+                self.post_url,
+                data=req_data,
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+        except Exception as e:
+            with self.lock:
+                self.response_queues.pop(req_id, None)
+            raise RuntimeError(f"Failed to send POST request to {self.post_url}: {e}") from e
+
+        try:
+            response = q.get(timeout=30)
+        except queue.Empty:
+            raise TimeoutError(f"Timeout waiting for response to request ID {req_id}")
+        finally:
+            with self.lock:
+                self.response_queues.pop(req_id, None)
+
+        if "error" in response:
+            raise RuntimeError(f"Error from SSE server: {response['error']}")
+        return response.get("result", {})
+
+    def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
+        if self.post_url is None:
+            raise RuntimeError("SSE client not initialized or connected")
+
+        request_body = {
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params or {},
+        }
+        req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(
+            self.post_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+        except Exception as e:
+            raise RuntimeError(f"Failed to send notification POST to {self.post_url}: {e}") from e
+
+
+class McpHttpClient:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self._request_id = 0
+
+    def start(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._request_id += 1
+        req_id = self._request_id
+        request_body = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params or {},
+        }
+        req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                response = json.loads(resp.read().decode("utf-8"))
+                if "error" in response:
+                    raise RuntimeError(f"Error from HTTP server: {response['error']}")
+                return response.get("result", {})
+        except Exception as e:
+            raise RuntimeError(f"Failed to call HTTP server: {e}") from e
+
+    def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
+        request_body = {
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params or {},
+        }
+        req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+        except Exception as e:
+            raise RuntimeError(f"Failed to send notification: {e}") from e
+
+
+class ExternalMcpPlugin(Plugin):
+    def __init__(self, name: str, client: Any, tools: list[dict[str, Any]]) -> None:
+        self.name = name
+        self.description = f"External MCP Server: {name}"
+        self.client = client
+        self.tools = tools
+
+    def register(self, host: MCPHost) -> None:
+        for tool in self.tools:
+            tool_name = tool["name"]
+            description = tool.get("description", "")
+            input_schema = tool.get("inputSchema", {"type": "object", "properties": {}})
+            
+            handler = ExternalToolHandler(self.client, tool_name, input_schema, description)
+            host.register_capability(self.name, tool_name, handler)
+
+
+def load_external_mcp_servers(host: MCPHost, config_path: str) -> None:
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            config = json.load(f)
+    except Exception as e:
+        print(f"Warning: Failed to read MCP config file '{config_path}': {e}", file=sys.stderr)
+        return
+
+    mcp_servers = config.get("mcpServers", {})
+    for name, srv_config in mcp_servers.items():
+        client = None
+        try:
+            if "command" in srv_config:
+                client = McpStdioClient(
+                    command=srv_config["command"],
+                    args=srv_config.get("args"),
+                    env=srv_config.get("env"),
+                )
+            elif "url" in srv_config:
+                url = srv_config["url"]
+                if "sse" in url.lower():
+                    client = McpSseClient(url)
+                else:
+                    client = McpHttpClient(url)
+            else:
+                print(f"Warning: Unknown server configuration for '{name}' (missing command or url).", file=sys.stderr)
+                continue
+
+            client.start()
+            # Initialize
+            client.call(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "mcp-host-client", "version": "0.1.0"},
+                },
+            )
+            client.send_notification("notifications/initialized")
+            
+            # Get tools
+            tools_res = client.call("tools/list")
+            tools = tools_res.get("tools", [])
+            
+            plugin = ExternalMcpPlugin(name, client, tools)
+            host.register_plugin(plugin)
+        except Exception as e:
+            print(f"Warning: Failed to connect to external MCP server '{name}': {e}", file=sys.stderr)
+            if client:
+                try:
+                    client.close()
+                except Exception:
+                    pass

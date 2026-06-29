@@ -115,6 +115,46 @@ Optional headers are supported by LM Studio config and passed through by the cli
 }
 ```
 
+
+## Connecting External MCP Servers
+
+The host can connect to external MCP servers and expose their tools dynamically as host plugins. External servers are configured in a JSON file using the standard MCP configuration format.
+
+### Configuration Format
+
+Create a JSON configuration file (e.g., `mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "mcp-android-http": {
+      "url": "http://192.168.1.180:8765"
+    },
+    "wikiknowledge": {
+      "url": "http://localhost:8000/mcp/sse"
+    },
+    "codebase-memory-mcp": {
+      "command": "python",
+      "args": ["-m", "codebase_memory_mcp"]
+    }
+  }
+}
+```
+
+* **Stdio Servers**: Defined using `command`, along with optional `args` (list of strings) and `env` (object).
+* **SSE/HTTP Servers**: Defined using `url`. If the URL contains `sse` (case-insensitive), it connects using a persistent Server-Sent Events (SSE) channel; otherwise, it falls back to standard HTTP POST JSON-RPC.
+
+### Usage
+
+By default, if `mcp_config.json` exists in the current working directory, it will be loaded automatically on startup.
+
+You can specify a custom configuration file path using the `-c` or `--config` CLI option:
+
+```powershell
+mcp-host --config /path/to/custom_config.json plugins
+mcp-host --config /path/to/custom_config.json serve
+```
+
 Exposed MCP tools are generated from plugin capabilities using this naming pattern:
 
 - `<plugin>.<capability>`
