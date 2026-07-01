@@ -51,6 +51,36 @@ def main():
             try:
                 params = parsed_req.get("params", {})
                 cleaned_name = params.get("name")
+                
+                # On-demand refresh if tool name not in map
+                if cleaned_name not in CLEANED_TO_ORIGINAL:
+                    print(f"Tool name '{cleaned_name}' not found in map, refreshing from tools/list...", file=sys.stderr, flush=True)
+                    try:
+                        list_req = json.dumps({
+                            "jsonrpc": "2.0",
+                            "id": "refresh_mapping",
+                            "method": "tools/list",
+                            "params": {}
+                        }).encode("utf-8")
+                        req = urllib.request.Request(
+                            URL,
+                            data=list_req,
+                            headers={"Content-Type": "application/json"},
+                            method="POST"
+                        )
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            resp_data = resp.read().decode("utf-8")
+                            parsed_resp = json.loads(resp_data)
+                            if "result" in parsed_resp and "tools" in parsed_resp["result"]:
+                                tools = parsed_resp["result"]["tools"]
+                                for tool in tools:
+                                    orig_name = tool.get("name")
+                                    if orig_name:
+                                        c_name = re.sub(r'[^a-zA-Z0-9_-]', '_', orig_name)
+                                        CLEANED_TO_ORIGINAL[c_name] = orig_name
+                    except Exception as e:
+                        print(f"Error during on-demand mapping refresh: {e}", file=sys.stderr, flush=True)
+
                 if cleaned_name in CLEANED_TO_ORIGINAL:
                     orig_name = CLEANED_TO_ORIGINAL[cleaned_name]
                     params["name"] = orig_name
@@ -79,7 +109,6 @@ def main():
                                 for tool in tools:
                                     orig_name = tool.get("name")
                                     if orig_name:
-                                        # Clean name to match ^[a-zA-Z0-9_-]+$
                                         cleaned_name = re.sub(r'[^a-zA-Z0-9_-]', '_', orig_name)
                                         CLEANED_TO_ORIGINAL[cleaned_name] = orig_name
                                         tool["name"] = cleaned_name

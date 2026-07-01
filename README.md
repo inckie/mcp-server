@@ -128,7 +128,12 @@ uv run -m mcp_host --ui serve-http
 This starts the UI control panel and runs the HTTP server at `http://127.0.0.1:8000/mcp`.
 
 ### 2. Configure Antigravity
-Open `mcp_config.json` inside your Antigravity configuration directory (typically `~/.gemini/config/mcp_config.json`) and add the server configuration pointing to the virtualenv Python and the bridge script:
+
+There are two ways to connect Antigravity to the local HTTP server: using the included Python bridge or using the Node.js `mcp-remote` utility. Open `mcp_config.json` inside your Antigravity configuration directory (typically `~/.gemini/config/mcp_config.json`) and add one of the following configurations.
+
+#### Option A: Using the Python Bridge (`mcp_http_bridge.py`)
+
+Add the server configuration pointing to the virtualenv Python and the bridge script:
 
 ```json
 {
@@ -148,9 +153,9 @@ Example for this machine:
 {
   "mcpServers": {
     "mcp-host-http-bridge": {
-      "command": "/Users/aleksandrsmirnov/Documents/mine/mcp-server/.venv/bin/python3",
+      "command": "/Users/username/Documents/mine/mcp-server/.venv/bin/python3",
       "args": [
-        "/Users/aleksandrsmirnov/Documents/mine/mcp-server/mcp_http_bridge.py"
+        "/Users/username/Documents/mine/mcp-server/mcp_http_bridge.py"
       ]
     }
   }
@@ -160,7 +165,26 @@ Example for this machine:
 > [!IMPORTANT]
 > Because the Antigravity IDE runs inside the macOS sandbox, you must use absolute paths to both the virtualenv Python interpreter and the `mcp_http_bridge.py` script.
 
-### 3. How the Bridge Works
+#### Option B: Using `mcp-remote` (Node.js)
+
+If you have Node.js installed, you can use the `mcp-remote` utility via `npx`. This avoids the need to specify absolute paths:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host-http-remote": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://127.0.0.1:8000/mcp"
+      ]
+    }
+  }
+}
+```
+
+### 3. How the Python Bridge Works
 The `mcp_http_bridge.py` script:
 - Intercepts incoming requests from the IDE's stdio stream.
 - Dynamically sanitizes all exposed tool names during `tools/list` (replacing illegal characters like `.` and `/` with `_` to match the strict `^[a-zA-Z0-9_-]+$` MCP specification required by the IDE).
