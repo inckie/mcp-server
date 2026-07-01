@@ -116,6 +116,56 @@ Optional headers are supported by LM Studio config and passed through by the cli
 ```
 
 
+## Antigravity (IDE) config
+
+To use this MCP server inside Antigravity (IDE) while keeping the control panel UI open, you should run the server in HTTP mode and use the included python stdio-to-HTTP bridge. This translates standard stdio MCP calls from the IDE into HTTP POST requests, which prevents the IDE from closing the control panel UI whenever it cycles the connection.
+
+### 1. Start the HTTP server with UI
+Run the MCP HTTP server locally from your terminal to launch the control panel:
+```bash
+uv run -m mcp_host --ui serve-http
+```
+This starts the UI control panel and runs the HTTP server at `http://127.0.0.1:8000/mcp`.
+
+### 2. Configure Antigravity
+Open `mcp_config.json` inside your Antigravity configuration directory (typically `~/.gemini/config/mcp_config.json`) and add the server configuration pointing to the virtualenv Python and the bridge script:
+
+```json
+{
+  "mcpServers": {
+    "mcp-host-http-bridge": {
+      "command": "/path/to/your/mcp-server/.venv/bin/python3",
+      "args": [
+        "/path/to/your/mcp-server/mcp_http_bridge.py"
+      ]
+    }
+  }
+}
+```
+
+Example for this machine:
+```json
+{
+  "mcpServers": {
+    "mcp-host-http-bridge": {
+      "command": "/Users/aleksandrsmirnov/Documents/mine/mcp-server/.venv/bin/python3",
+      "args": [
+        "/Users/aleksandrsmirnov/Documents/mine/mcp-server/mcp_http_bridge.py"
+      ]
+    }
+  }
+}
+```
+
+> [!IMPORTANT]
+> Because the Antigravity IDE runs inside the macOS sandbox, you must use absolute paths to both the virtualenv Python interpreter and the `mcp_http_bridge.py` script.
+
+### 3. How the Bridge Works
+The `mcp_http_bridge.py` script:
+- Intercepts incoming requests from the IDE's stdio stream.
+- Dynamically sanitizes all exposed tool names during `tools/list` (replacing illegal characters like `.` and `/` with `_` to match the strict `^[a-zA-Z0-9_-]+$` MCP specification required by the IDE).
+- Maps sanitized names back to their original names when forwarding tool calls to the local HTTP server (`tools/call`).
+
 ## Connecting External MCP Servers
 
 The host can connect to external MCP servers and expose their tools dynamically as host plugins. External servers are configured in a JSON file using the standard MCP configuration format.
