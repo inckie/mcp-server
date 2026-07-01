@@ -390,7 +390,7 @@ def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bo
         return False
 
 
-def load_external_mcp_servers(host: MCPHost, config_path: str) -> None:
+def load_external_mcp_servers(host: MCPHost, config_path: str, async_connect: bool = False) -> None:
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             config = json.load(f)
@@ -400,5 +400,16 @@ def load_external_mcp_servers(host: MCPHost, config_path: str) -> None:
 
     mcp_servers = config.get("mcpServers", {})
     for name, srv_config in mcp_servers.items():
-        host.record_broken_plugin(name, srv_config)
-        retry_connect_server(host, name, srv_config)
+        if async_connect:
+            host.record_pending_plugin(name, srv_config)
+            
+            def connect_in_background(n: str = name, c: dict[str, Any] = srv_config) -> None:
+                success = retry_connect_server(host, n, c)
+                host.remove_pending_plugin(n)
+                if not success:
+                    host.record_broken_plugin(n, c)
+                    
+            threading.Thread(target=connect_in_background, daemon=True).start()
+        else:
+            host.record_broken_plugin(name, srv_config)
+            retry_connect_server(host, name, srv_config)

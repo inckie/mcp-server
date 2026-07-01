@@ -18,6 +18,7 @@ class MCPHost:
         self._plugin_call_counts: dict[str, int] = {}
         self._tool_call_counts: dict[tuple[str, str], int] = {}
         self._broken_plugins: dict[str, dict[str, Any]] = {}
+        self._pending_plugins: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     def register_plugin(self, plugin: Plugin) -> None:
@@ -55,6 +56,8 @@ class MCPHost:
 
     def get_plugin_description(self, plugin_name: str) -> str:
         with self._lock:
+            if plugin_name in self._pending_plugins:
+                return f"Connecting (pending)... Configuration: {self._pending_plugins[plugin_name]}"
             if plugin_name in self._broken_plugins:
                 return f"Failed to connect (broken). Configuration: {self._broken_plugins[plugin_name]}"
             plugin = self._plugins.get(plugin_name)
@@ -149,6 +152,9 @@ class MCPHost:
     def get_all_registered_plugins(self) -> list[str]:
         with self._lock:
             all_plugins = list(self._plugins.keys())
+            for p in self._pending_plugins:
+                if p not in all_plugins:
+                    all_plugins.append(p)
             for p in self._broken_plugins:
                 if p not in all_plugins:
                     all_plugins.append(p)
@@ -174,3 +180,20 @@ class MCPHost:
     def get_broken_plugin_config(self, name: str) -> dict[str, Any] | None:
         with self._lock:
             return self._broken_plugins.get(name)
+
+    # Pending Plugin State Management
+    def record_pending_plugin(self, name: str, config: dict[str, Any]) -> None:
+        with self._lock:
+            self._pending_plugins[name] = config
+
+    def remove_pending_plugin(self, name: str) -> None:
+        with self._lock:
+            self._pending_plugins.pop(name, None)
+
+    def is_plugin_pending(self, name: str) -> bool:
+        with self._lock:
+            return name in self._pending_plugins
+
+    def get_pending_plugin_config(self, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._pending_plugins.get(name)

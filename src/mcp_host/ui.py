@@ -94,7 +94,10 @@ class MCPHostUI:
         plugins = self.host.get_all_registered_plugins()
         self.plugin_listbox.delete(0, tk.END)
         for p in plugins:
-            if self.host.is_plugin_broken(p):
+            if self.host.is_plugin_pending(p):
+                icon = "⏳"
+                calls_str = "N/A"
+            elif self.host.is_plugin_broken(p):
                 icon = "❌"
                 calls_str = "N/A"
             else:
@@ -103,7 +106,7 @@ class MCPHostUI:
             self.plugin_listbox.insert(tk.END, f"{icon} {p} (calls: {calls_str})")
             
     def update_tool_listbox(self) -> None:
-        if not self.selected_plugin or self.host.is_plugin_broken(self.selected_plugin):
+        if not self.selected_plugin or self.host.is_plugin_pending(self.selected_plugin) or self.host.is_plugin_broken(self.selected_plugin):
             self.tool_listbox.delete(0, tk.END)
             return
         tools = self.host.get_all_registered_capabilities(self.selected_plugin)
@@ -122,9 +125,14 @@ class MCPHostUI:
         self.selected_plugin = plugins[index]
         self.selected_tool = None
         
+        is_pending = self.host.is_plugin_pending(self.selected_plugin)
         is_broken = self.host.is_plugin_broken(self.selected_plugin)
         
-        if is_broken:
+        if is_pending:
+            self.plugin_enabled_check.config(state=tk.DISABLED)
+            self.retry_button.pack_forget()
+            self.plugin_calls_label.config(text="Total Calls: N/A")
+        elif is_broken:
             self.plugin_enabled_check.config(state=tk.DISABLED)
             self.retry_button.pack(anchor=tk.W, padx=5, pady=2)
             self.plugin_calls_label.config(text="Total Calls: N/A")
@@ -187,7 +195,7 @@ class MCPHostUI:
         self.schema_text.config(state=tk.DISABLED)
 
     def toggle_plugin(self) -> None:
-        if not self.selected_plugin or self.host.is_plugin_broken(self.selected_plugin):
+        if not self.selected_plugin or self.host.is_plugin_pending(self.selected_plugin) or self.host.is_plugin_broken(self.selected_plugin):
             return
         enabled = self.plugin_enabled_var.get()
         if enabled:
@@ -246,7 +254,9 @@ class MCPHostUI:
                 
         # Update labels
         if self.selected_plugin:
-            if self.host.is_plugin_broken(self.selected_plugin):
+            if self.host.is_plugin_pending(self.selected_plugin):
+                self.plugin_calls_label.config(text="Total Calls: N/A")
+            elif self.host.is_plugin_broken(self.selected_plugin):
                 # Only overwrite if not currently retrying
                 if self.plugin_calls_label.cget("text") not in ("Retrying...", "Retry failed."):
                     self.plugin_calls_label.config(text="Total Calls: N/A")

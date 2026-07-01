@@ -13,7 +13,7 @@ from mcp_host.stdio_server import StdioMCPServer
 from mcp_host.mcp_client import load_external_mcp_servers
 
 
-def build_host(config_path: str | None = None) -> MCPHost:
+def build_host(config_path: str | None = None, async_connect: bool = False) -> MCPHost:
     host = MCPHost(version=__version__)
     PluginLoader().load_into(host)
 
@@ -22,7 +22,7 @@ def build_host(config_path: str | None = None) -> MCPHost:
         config_path = "mcp_config.json"
 
     if os.path.exists(config_path):
-        load_external_mcp_servers(host, config_path)
+        load_external_mcp_servers(host, config_path, async_connect=async_connect)
     elif config_path != "mcp_config.json":
         raise FileNotFoundError(f"Configuration file not found: {config_path}")
 
@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 1
 
-    host = build_host(args.config)
+    host = build_host(args.config, async_connect=bool(args.ui))
 
     if args.command == "version":
         print(host.invoke("host_control", "get_version"))
