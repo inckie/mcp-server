@@ -343,6 +343,14 @@ class ExternalMcpPlugin(Plugin):
             handler = ExternalToolHandler(self.client, tool_name, input_schema, description)
             host.register_capability(self.name, tool_name, handler)
 
+    def close(self) -> None:
+        if hasattr(self.client, "close"):
+            try:
+                self.client.close()
+            except Exception:
+                pass
+
+
 
 def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bool:
     client = None

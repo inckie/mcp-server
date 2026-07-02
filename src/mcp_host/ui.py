@@ -47,6 +47,9 @@ class MCPHostUI:
         self.retry_button = ttk.Button(left_frame, text="Retry Connection", command=self.retry_connection)
         # Hidden by default, packed when broken plugin is selected
         
+        self.rescan_button = ttk.Button(left_frame, text="Rescan Config", command=self.rescan_config)
+        self.rescan_button.pack(anchor=tk.W, padx=5, pady=2)
+        
         # Middle Pane (Tools List)
         middle_frame = ttk.LabelFrame(paned, text="Tools")
         paned.add(middle_frame, weight=1)
@@ -239,6 +242,17 @@ class MCPHostUI:
             self.on_plugin_select(None)
         else:
             self.plugin_calls_label.config(text="Retry failed.")
+
+    def rescan_config(self) -> None:
+        self.rescan_button.config(state=tk.DISABLED)
+        
+        def attempt():
+            try:
+                self.host.rescan()
+            finally:
+                self.root.after(0, lambda: self.rescan_button.config(state=tk.NORMAL))
+                
+        threading.Thread(target=attempt, daemon=True).start()
 
     def refresh_data(self) -> None:
         # Remember selections

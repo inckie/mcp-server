@@ -38,6 +38,43 @@ class MCPHost:
                 self._plugins.pop(plugin.name, None)
             raise
 
+    def remove_plugin(self, plugin_name: str) -> None:
+        with self._lock:
+            plugin = self._plugins.pop(plugin_name, None)
+            if plugin:
+                if hasattr(plugin, "close"):
+                    try:
+                        plugin.close()
+                    except Exception:
+                        pass
+            
+            self._capabilities.pop(plugin_name, None)
+            self._disabled_plugins.discard(plugin_name)
+            self._disabled_tools = {t for t in self._disabled_tools if t[0] != plugin_name}
+            self._broken_plugins.pop(plugin_name, None)
+            self._pending_plugins.pop(plugin_name, None)
+
+    def rescan(self) -> None:
+        with self._lock:
+            for p_name in list(self._plugins.keys()):
+                self.remove_plugin(p_name)
+            
+            self._broken_plugins.clear()
+            self._pending_plugins.clear()
+            self._plugin_call_counts.clear()
+            self._tool_call_counts.clear()
+            self._disabled_plugins.clear()
+            self._disabled_tools.clear()
+            
+            from mcp_host.plugin_loader import PluginLoader
+            PluginLoader().load_into(self)
+            
+            import os
+            config_path = getattr(self, "config_path", None)
+            if config_path and os.path.exists(config_path):
+                from mcp_host.mcp_client import load_external_mcp_servers
+                load_external_mcp_servers(self, config_path, async_connect=getattr(self, "async_connect", False))
+
     def register_capability(
         self,
         plugin_name: str,

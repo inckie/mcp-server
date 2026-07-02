@@ -20,6 +20,9 @@ def build_host(config_path: str | None = None, async_connect: bool = False) -> M
     import os
     if config_path is None:
         config_path = "mcp_config.json"
+        
+    host.config_path = config_path
+    host.async_connect = async_connect
 
     if os.path.exists(config_path):
         load_external_mcp_servers(host, config_path, async_connect=async_connect)
