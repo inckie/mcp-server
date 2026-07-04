@@ -23,6 +23,11 @@ def send_error(req_id, code, message):
     sys.stdout.flush()
 
 def main():
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8')
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+        
     print("Bridge started, waiting for input...", file=sys.stderr, flush=True)
     while True:
         line = sys.stdin.readline()
