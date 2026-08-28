@@ -15,6 +15,7 @@ class MCPHost:
 
         self._disabled_plugins: set[str] = set()
         self._disabled_tools: set[tuple[str, str]] = set()
+        self._load_settings()
         self._plugin_call_counts: dict[str, int] = {}
         self._tool_call_counts: dict[tuple[str, str], int] = {}
         self._broken_plugins: dict[str, dict[str, Any]] = {}
@@ -49,8 +50,6 @@ class MCPHost:
                         pass
             
             self._capabilities.pop(plugin_name, None)
-            self._disabled_plugins.discard(plugin_name)
-            self._disabled_tools = {t for t in self._disabled_tools if t[0] != plugin_name}
             self._broken_plugins.pop(plugin_name, None)
             self._pending_plugins.pop(plugin_name, None)
 
@@ -61,10 +60,6 @@ class MCPHost:
             
             self._broken_plugins.clear()
             self._pending_plugins.clear()
-            self._plugin_call_counts.clear()
-            self._tool_call_counts.clear()
-            self._disabled_plugins.clear()
-            self._disabled_tools.clear()
             
             from mcp_host.plugin_loader import PluginLoader
             PluginLoader().load_into(self)
@@ -154,13 +149,47 @@ class MCPHost:
         return handler(*args, **kwargs)
 
     # UI State Management Methods
+    def _get_settings_path(self) -> str:
+        import os
+        root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return os.path.join(root_dir, ".settings", "ui_state.json")
+
+    def _load_settings(self) -> None:
+        import os
+        import json
+        path = self._get_settings_path()
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    self._disabled_plugins = set(data.get("disabled_plugins", []))
+                    self._disabled_tools = set(tuple(x) for x in data.get("disabled_tools", []))
+            except Exception:
+                pass
+
+    def _save_settings(self) -> None:
+        import os
+        import json
+        path = self._get_settings_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "disabled_plugins": list(self._disabled_plugins),
+                    "disabled_tools": list(self._disabled_tools)
+                }, f, indent=2)
+        except Exception:
+            pass
+
     def enable_plugin(self, plugin_name: str) -> None:
         with self._lock:
             self._disabled_plugins.discard(plugin_name)
+            self._save_settings()
 
     def disable_plugin(self, plugin_name: str) -> None:
         with self._lock:
             self._disabled_plugins.add(plugin_name)
+            self._save_settings()
 
     def is_plugin_enabled(self, plugin_name: str) -> bool:
         with self._lock:
@@ -169,10 +198,12 @@ class MCPHost:
     def enable_capability(self, plugin_name: str, capability_name: str) -> None:
         with self._lock:
             self._disabled_tools.discard((plugin_name, capability_name))
+            self._save_settings()
 
     def disable_capability(self, plugin_name: str, capability_name: str) -> None:
         with self._lock:
             self._disabled_tools.add((plugin_name, capability_name))
+            self._save_settings()
 
     def is_capability_enabled(self, plugin_name: str, capability_name: str) -> bool:
         with self._lock:
