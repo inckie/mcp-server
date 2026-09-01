@@ -20,7 +20,21 @@ class MCPHost:
         self._tool_call_counts: dict[tuple[str, str], int] = {}
         self._broken_plugins: dict[str, dict[str, Any]] = {}
         self._pending_plugins: dict[str, dict[str, Any]] = {}
+        self._on_tools_changed_callbacks: list[Callable[[], None]] = []
         self._lock = threading.RLock()
+
+    def add_on_tools_changed_callback(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._on_tools_changed_callbacks.append(callback)
+
+    def _notify_tools_changed(self) -> None:
+        with self._lock:
+            callbacks = self._on_tools_changed_callbacks[:]
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def register_plugin(self, plugin: Plugin) -> None:
         with self._lock:
@@ -69,6 +83,8 @@ class MCPHost:
             if config_path and os.path.exists(config_path):
                 from mcp_host.mcp_client import load_external_mcp_servers
                 load_external_mcp_servers(self, config_path, async_connect=getattr(self, "async_connect", False))
+
+        self._notify_tools_changed()
 
     def register_capability(
         self,
@@ -185,11 +201,13 @@ class MCPHost:
         with self._lock:
             self._disabled_plugins.discard(plugin_name)
             self._save_settings()
+        self._notify_tools_changed()
 
     def disable_plugin(self, plugin_name: str) -> None:
         with self._lock:
             self._disabled_plugins.add(plugin_name)
             self._save_settings()
+        self._notify_tools_changed()
 
     def is_plugin_enabled(self, plugin_name: str) -> bool:
         with self._lock:
@@ -199,11 +217,13 @@ class MCPHost:
         with self._lock:
             self._disabled_tools.discard((plugin_name, capability_name))
             self._save_settings()
+        self._notify_tools_changed()
 
     def disable_capability(self, plugin_name: str, capability_name: str) -> None:
         with self._lock:
             self._disabled_tools.add((plugin_name, capability_name))
             self._save_settings()
+        self._notify_tools_changed()
 
     def is_capability_enabled(self, plugin_name: str, capability_name: str) -> bool:
         with self._lock:

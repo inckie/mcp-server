@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
+from urllib.parse import urlparse, parse_qs
 
 from mcp_host.stdio_server import StdioMCPServer
 
@@ -23,6 +27,20 @@ class HttpMCPServer:
         self._host = host
         self._port = port
         self._path = path
+        
+        self._sessions: dict[str, queue.Queue] = {}
+        self._sessions_lock = threading.Lock()
+        
+        self._mcp_server._host.add_on_tools_changed_callback(self._on_tools_changed)
+
+    def _on_tools_changed(self) -> None:
+        message = {
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }
+        with self._sessions_lock:
+            for q in self._sessions.values():
+                q.put(message)
 
     def serve_forever(self) -> None:
         handler_cls = self._build_handler()
@@ -42,9 +60,28 @@ class HttpMCPServer:
             protocol_version = "HTTP/1.1"
 
             def do_POST(self) -> None:  # noqa: N802
-                if self.path != server._path:
+                parsed_url = urlparse(self.path)
+                is_legacy = parsed_url.path == server._path
+                is_message = parsed_url.path == server._path + "/message"
+
+                if not is_legacy and not is_message:
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
+
+                session_id = None
+                q = None
+                if is_message:
+                    query = parse_qs(parsed_url.query)
+                    session_ids = query.get("session_id")
+                    if not session_ids:
+                        self.send_error(HTTPStatus.BAD_REQUEST, "Missing session_id")
+                        return
+                    session_id = session_ids[0]
+                    with server._sessions_lock:
+                        if session_id not in server._sessions:
+                            self.send_error(HTTPStatus.NOT_FOUND, "Session not found")
+                            return
+                        q = server._sessions[session_id]
 
                 content_length_raw = self.headers.get("Content-Length")
                 if content_length_raw is None:
@@ -69,6 +106,16 @@ class HttpMCPServer:
                     return
 
                 status, response = server.handle_json_rpc(message)
+                
+                if is_message:
+                    if response is not None and q is not None:
+                        q.put(response)
+                    self.send_response(HTTPStatus.ACCEPTED)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    return
+
                 if response is None:
                     self.send_response(status)
                     self.send_header("Content-Length", "0")
@@ -83,13 +130,49 @@ class HttpMCPServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
-                if self.path == "/health":
+                parsed_url = urlparse(self.path)
+                
+                if parsed_url.path == "/health":
                     body = b"ok"
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/plain")
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    return
+
+                if parsed_url.path == server._path + "/sse":
+                    session_id = str(uuid.uuid4())
+                    q: queue.Queue = queue.Queue()
+                    
+                    with server._sessions_lock:
+                        server._sessions[session_id] = q
+                        
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    
+                    endpoint_uri = f"{server._path}/message?session_id={session_id}"
+                    self.wfile.write(f"event: endpoint\ndata: {endpoint_uri}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    
+                    try:
+                        while True:
+                            message = q.get()
+                            if message is None:
+                                break
+                            
+                            data = json.dumps(message)
+                            self.wfile.write(f"event: message\ndata: {data}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                    except Exception:
+                        pass
+                    finally:
+                        with server._sessions_lock:
+                            server._sessions.pop(session_id, None)
                     return
 
                 self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)

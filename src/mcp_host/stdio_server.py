@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
@@ -31,7 +32,10 @@ class StdioMCPServer:
         stdout: BinaryIO | None = None,
     ) -> None:
         in_stream = stdin if stdin is not None else sys.stdin.buffer
-        out_stream = stdout if stdout is not None else sys.stdout.buffer
+        self._out_stream = stdout if stdout is not None else sys.stdout.buffer
+        self._out_lock = threading.Lock()
+        
+        self._host.add_on_tools_changed_callback(self._on_tools_changed)
 
         while True:
             message = self._read_message(in_stream)
@@ -40,7 +44,8 @@ class StdioMCPServer:
 
             response = self.process_message(message)
             if response is not None:
-                self._write_message(out_stream, response)
+                with self._out_lock:
+                    self._write_message(self._out_stream, response)
 
     def process_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         request_id = message.get("id")
@@ -78,7 +83,7 @@ class StdioMCPServer:
                 "protocolVersion": _MCP_PROTOCOL_VERSION,
                 "capabilities": {
                     "tools": {
-                        "listChanged": False,
+                        "listChanged": True,
                     }
                 },
                 "serverInfo": {
@@ -213,5 +218,22 @@ class StdioMCPServer:
             "id": request_id,
             "error": error,
         }
+
+    def _on_tools_changed(self) -> None:
+        self.send_notification("notifications/tools/list_changed")
+
+    def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
+        if not hasattr(self, "_out_stream") or self._out_stream is None:
+            return
+        
+        message: dict[str, Any] = {
+            "jsonrpc": _JSON_RPC_VERSION,
+            "method": method,
+        }
+        if params is not None:
+            message["params"] = params
+            
+        with self._out_lock:
+            self._write_message(self._out_stream, message)
 
 
