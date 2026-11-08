@@ -25,6 +25,8 @@ class StdioMCPServer:
     def __init__(self, host: MCPHost, server_name: str = "mcp-host") -> None:
         self._host = host
         self._server_name = server_name
+        self._out_stream: BinaryIO | None = None
+        self._out_lock = threading.Lock()
 
     def serve_forever(
         self,

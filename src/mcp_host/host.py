@@ -36,7 +36,7 @@ class MCPHost:
             except Exception:
                 pass
 
-    def register_plugin(self, plugin: Plugin) -> None:
+    def register_plugin(self, plugin: Plugin, notify: bool = True) -> None:
         with self._lock:
             if plugin.name in self._plugins:
                 raise ValueError(f"Plugin '{plugin.name}' is already registered.")
@@ -53,7 +53,10 @@ class MCPHost:
                 self._plugins.pop(plugin.name, None)
             raise
 
-    def remove_plugin(self, plugin_name: str) -> None:
+        if notify:
+            self._notify_tools_changed()
+
+    def remove_plugin(self, plugin_name: str, notify: bool = True) -> None:
         with self._lock:
             plugin = self._plugins.pop(plugin_name, None)
             if plugin:
@@ -67,16 +70,19 @@ class MCPHost:
             self._broken_plugins.pop(plugin_name, None)
             self._pending_plugins.pop(plugin_name, None)
 
+        if plugin and notify:
+            self._notify_tools_changed()
+
     def rescan(self) -> None:
         with self._lock:
             for p_name in list(self._plugins.keys()):
-                self.remove_plugin(p_name)
+                self.remove_plugin(p_name, notify=False)
             
             self._broken_plugins.clear()
             self._pending_plugins.clear()
             
             from mcp_host.plugin_loader import PluginLoader
-            PluginLoader().load_into(self)
+            PluginLoader().load_into(self, notify=False)
             
             import os
             config_path = getattr(self, "config_path", None)
@@ -91,12 +97,44 @@ class MCPHost:
         plugin_name: str,
         capability_name: str,
         handler: Callable[..., Any],
+        notify: bool = False,
     ) -> None:
         with self._lock:
             if plugin_name not in self._plugins:
                 raise ValueError(f"Plugin '{plugin_name}' is not registered.")
 
             self._capabilities.setdefault(plugin_name, {})[capability_name] = handler
+
+        if notify:
+            self._notify_tools_changed()
+
+    def unregister_capability(
+        self,
+        plugin_name: str,
+        capability_name: str,
+        notify: bool = True,
+    ) -> None:
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            removed = self._capabilities.get(plugin_name, {}).pop(capability_name, None)
+
+        if removed and notify:
+            self._notify_tools_changed()
+
+    def update_plugin_capabilities(
+        self,
+        plugin_name: str,
+        capabilities: dict[str, Callable[..., Any]],
+        notify: bool = True,
+    ) -> None:
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            self._capabilities[plugin_name] = dict(capabilities)
+
+        if notify:
+            self._notify_tools_changed()
 
     def list_plugins(self) -> list[str]:
         with self._lock:

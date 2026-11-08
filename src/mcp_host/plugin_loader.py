@@ -22,7 +22,7 @@ class PluginLoader:
     def __init__(self, module_names: Iterable[str] | None = None) -> None:
         self._module_names = list(module_names) if module_names is not None else None
 
-    def load_into(self, host: MCPHost) -> list[str]:
+    def load_into(self, host: MCPHost, notify: bool = True) -> list[str]:
         module_names = self._module_names or discover_plugin_modules()
         loaded: list[str] = []
 
@@ -40,7 +40,7 @@ class PluginLoader:
                     f"get_plugin() from '{module_name}' must return a Plugin instance."
                 )
 
-            host.register_plugin(plugin)
+            host.register_plugin(plugin, notify=notify)
             loaded.append(plugin.name)
 
         return loaded

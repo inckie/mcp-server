@@ -34,6 +34,10 @@ class McpStdioClient:
         self.proc: subprocess.Popen[bytes] | None = None
         self._request_id = 0
         self.lock = threading.Lock()
+        self.response_queues: dict[int, queue.Queue[dict[str, Any]]] = {}
+        self.thread: threading.Thread | None = None
+        self.running = False
+        self.on_notification: Callable[[str, dict[str, Any] | None], None] | None = None
 
     def start(self) -> None:
         run_env = os.environ.copy()
@@ -47,8 +51,12 @@ class McpStdioClient:
             stderr=subprocess.DEVNULL,
             env=run_env,
         )
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
 
     def close(self) -> None:
+        self.running = False
         if self.proc:
             try:
                 self.proc.terminate()
@@ -60,32 +68,63 @@ class McpStdioClient:
                     pass
                 self.proc.wait()
 
+    def _run(self) -> None:
+        while self.running and self.proc and self.proc.stdout:
+            try:
+                msg = self._read_message(self.proc.stdout)
+                if msg is None:
+                    break
+                if isinstance(msg, dict):
+                    msg_id = msg.get("id")
+                    if msg_id is not None:
+                        with self.lock:
+                            q = self.response_queues.get(msg_id)
+                        if q is not None:
+                            q.put(msg)
+                    elif "method" in msg:
+                        if self.on_notification:
+                            try:
+                                self.on_notification(msg["method"], msg.get("params"))
+                            except Exception:
+                                pass
+            except Exception:
+                break
+        self.running = False
+
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not self.proc or not self.proc.stdin or not self.proc.stdout:
+        if not self.proc or not self.proc.stdin:
             raise RuntimeError("Subprocess not running")
 
         with self.lock:
             self._request_id += 1
             req_id = self._request_id
-            request = {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": method,
-                "params": params or {},
-            }
-            try:
-                self._write_message(self.proc.stdin, request)
-            except Exception as e:
-                raise RuntimeError(f"Failed to write to subprocess stdin: {e}") from e
+            q: queue.Queue[dict[str, Any]] = queue.Queue()
+            self.response_queues[req_id] = q
 
-            while True:
-                response = self._read_message(self.proc.stdout)
-                if response is None:
-                    raise RuntimeError("Subprocess disconnected")
-                if response.get("id") == req_id:
-                    if "error" in response:
-                        raise RuntimeError(f"Error from server: {response['error']}")
-                    return response.get("result", {})
+        request = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params or {},
+        }
+        try:
+            self._write_message(self.proc.stdin, request)
+        except Exception as e:
+            with self.lock:
+                self.response_queues.pop(req_id, None)
+            raise RuntimeError(f"Failed to write to subprocess stdin: {e}") from e
+
+        try:
+            response = q.get(timeout=30)
+        except queue.Empty:
+            raise TimeoutError(f"Timeout waiting for response to request ID {req_id}")
+        finally:
+            with self.lock:
+                self.response_queues.pop(req_id, None)
+
+        if "error" in response:
+            raise RuntimeError(f"Error from server: {response['error']}")
+        return response.get("result", {})
 
     def send_notification(self, method: str, params: dict[str, Any] | None = None) -> None:
         if not self.proc or not self.proc.stdin:
@@ -141,6 +180,7 @@ class McpSseClient:
         self.thread: threading.Thread | None = None
         self.running = False
         self._request_id = 0
+        self.on_notification: Callable[[str, dict[str, Any] | None], None] | None = None
 
     def start(self) -> None:
         self.running = True
@@ -195,12 +235,19 @@ class McpSseClient:
         elif event == "message" or event is None:
             try:
                 msg = json.loads(data)
-                if isinstance(msg, dict) and "id" in msg:
-                    msg_id = msg["id"]
-                    with self.lock:
-                        q = self.response_queues.get(msg_id)
-                    if q is not None:
-                        q.put(msg)
+                if isinstance(msg, dict):
+                    msg_id = msg.get("id")
+                    if msg_id is not None:
+                        with self.lock:
+                            q = self.response_queues.get(msg_id)
+                        if q is not None:
+                            q.put(msg)
+                    elif "method" in msg:
+                        if self.on_notification:
+                            try:
+                                self.on_notification(msg["method"], msg.get("params"))
+                            except Exception:
+                                pass
             except Exception:
                 pass
 
@@ -333,8 +380,10 @@ class ExternalMcpPlugin(Plugin):
         self.description = f"External MCP Server: {name}"
         self.client = client
         self.tools = tools
+        self._host: MCPHost | None = None
 
     def register(self, host: MCPHost) -> None:
+        self._host = host
         for tool in self.tools:
             tool_name = tool["name"]
             description = tool.get("description", "")
@@ -343,7 +392,33 @@ class ExternalMcpPlugin(Plugin):
             handler = ExternalToolHandler(self.client, tool_name, input_schema, description)
             host.register_capability(self.name, tool_name, handler)
 
+        if hasattr(self.client, "on_notification"):
+            self.client.on_notification = self._handle_notification
+
+    def _handle_notification(self, method: str, params: dict[str, Any] | None) -> None:
+        if method == "notifications/tools/list_changed" and self._host is not None:
+            self._update_tools()
+
+    def _update_tools(self) -> None:
+        try:
+            tools_res = self.client.call("tools/list")
+            tools = tools_res.get("tools", [])
+        except Exception:
+            return
+        if self._host is None:
+            return
+        self.tools = tools
+        new_caps: dict[str, Any] = {}
+        for tool in tools:
+            tool_name = tool["name"]
+            description = tool.get("description", "")
+            input_schema = tool.get("inputSchema", {"type": "object", "properties": {}})
+            new_caps[tool_name] = ExternalToolHandler(self.client, tool_name, input_schema, description)
+        self._host.update_plugin_capabilities(self.name, new_caps)
+
     def close(self) -> None:
+        if hasattr(self.client, "on_notification"):
+            self.client.on_notification = None
         if hasattr(self.client, "close"):
             try:
                 self.client.close()

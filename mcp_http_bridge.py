@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
+import os
 import sys
 import json
+import threading
+import time
 import urllib.request
 import urllib.error
 import re
 
-URL = "http://127.0.0.1:8000/mcp"
+URL = os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp")
 
 # Global mapping to translate cleaned tool names back to original names
 CLEANED_TO_ORIGINAL = {}
+STDOUT_LOCK = threading.Lock()
+
+
+def write_stdout(data_str: str) -> None:
+    with STDOUT_LOCK:
+        sys.stdout.write(data_str + "\n")
+        sys.stdout.flush()
+
 
 def send_error(req_id, code, message):
     res = {
@@ -19,8 +30,53 @@ def send_error(req_id, code, message):
             "message": message
         }
     }
-    sys.stdout.write(json.dumps(res) + "\n")
-    sys.stdout.flush()
+    write_stdout(json.dumps(res))
+
+
+def sse_listener_worker() -> None:
+    sse_url = URL + "/sse"
+    print(f"Bridge SSE listener connecting to {sse_url}...", file=sys.stderr, flush=True)
+    while True:
+        try:
+            req = urllib.request.Request(sse_url, headers={"Accept": "text/event-stream"})
+            with urllib.request.urlopen(req, timeout=60) as response:
+                print("Bridge SSE connection established.", file=sys.stderr, flush=True)
+                current_event = None
+                current_data = []
+                while True:
+                    line = response.readline()
+                    if not line:
+                        break
+                    line_str = line.decode("utf-8").strip()
+                    if not line_str:
+                        if current_data or current_event:
+                            data_text = "\n".join(current_data)
+                            if current_event == "message" or current_event is None:
+                                try:
+                                    msg = json.loads(data_text)
+                                    if isinstance(msg, dict) and "method" in msg and "id" not in msg:
+                                        print(f"Bridge forwarding SSE notification: {msg.get('method')}", file=sys.stderr, flush=True)
+                                        write_stdout(json.dumps(msg))
+                                except Exception as e:
+                                    print(f"Bridge error decoding SSE data: {e}", file=sys.stderr, flush=True)
+                        current_event = None
+                        current_data = []
+                        continue
+
+                    if line_str.startswith(":"):
+                        continue
+                    if line_str.startswith("event:"):
+                        current_event = line_str[len("event:"):].strip()
+                    elif line_str.startswith("data:"):
+                        current_data.append(line_str[len("data:"):].strip())
+        except Exception:
+            time.sleep(2)
+
+
+def start_sse_listener() -> None:
+    t = threading.Thread(target=sse_listener_worker, daemon=True)
+    t.start()
+
 
 def main():
     if hasattr(sys.stdin, 'reconfigure'):
@@ -29,6 +85,8 @@ def main():
         sys.stdout.reconfigure(encoding='utf-8')
         
     print("Bridge started, waiting for input...", file=sys.stderr, flush=True)
+    start_sse_listener()
+
     while True:
         line = sys.stdin.readline()
         if not line:
@@ -124,8 +182,7 @@ def main():
                     
                     # Ensure it's single line
                     resp_data = resp_data.replace("\r", "").replace("\n", "")
-                    sys.stdout.write(resp_data + "\n")
-                    sys.stdout.flush()
+                    write_stdout(resp_data)
                     print(f"Bridge sent stdout: {resp_data[:120]}...", file=sys.stderr, flush=True)
                 else:
                     print("Bridge received empty response (notification/no-op), skipping stdout write.", file=sys.stderr, flush=True)
