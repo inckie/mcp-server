@@ -52,11 +52,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     http_parser = subparsers.add_parser("serve-http", help="Run MCP HTTP server")
     http_parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Bind host (default: all interfaces)",
+        default="127.0.0.1",
+        help="Bind host (default: 127.0.0.1)",
     )
     http_parser.add_argument("--port", type=int, default=8000, help="Bind port")
     http_parser.add_argument("--path", default="/mcp", help="MCP endpoint path")
+    http_parser.add_argument(
+        "--cors-origin",
+        default=None,
+        help="Optional Access-Control-Allow-Origin header value (disabled by default)",
+    )
 
     args = parser.parse_args(argv)
     if not args.command:
@@ -88,12 +93,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "serve-http":
         mcp_server = StdioMCPServer(host)
-        http_server = HttpMCPServer(
-            mcp_server,
-            host=args.host,
-            port=args.port,
-            path=args.path,
-        )
+        http_kwargs = {
+            "host": args.host,
+            "port": args.port,
+            "path": args.path,
+        }
+        if args.cors_origin is not None:
+            http_kwargs["cors_origin"] = args.cors_origin
+        http_server = HttpMCPServer(mcp_server, **http_kwargs)
         if args.ui:
             import threading
             from mcp_host.ui import run_ui

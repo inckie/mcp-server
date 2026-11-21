@@ -16,9 +16,11 @@ class HttpMCPServer:
     def __init__(
         self,
         mcp_server: StdioMCPServer,
-        host: str = "0.0.0.0",
+        host: str = "127.0.0.1",
         port: int = 8000,
         path: str = "/mcp",
+        cors_origin: str | None = None,
+        max_body_bytes: int = 10 * 1024 * 1024,
     ) -> None:
         if not path.startswith("/"):
             path = f"/{path}"
@@ -27,6 +29,8 @@ class HttpMCPServer:
         self._host = host
         self._port = port
         self._path = path
+        self._cors_origin = cors_origin
+        self._max_body_bytes = max_body_bytes
         
         self._sessions: dict[str, queue.Queue] = {}
         self._sessions_lock = threading.Lock()
@@ -94,6 +98,13 @@ class HttpMCPServer:
                     self.send_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length")
                     return
 
+                if content_length < 0:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length")
+                    return
+                if content_length > server._max_body_bytes:
+                    self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Payload too large")
+                    return
+
                 payload = self.rfile.read(content_length)
                 try:
                     message = json.loads(payload.decode("utf-8"))
@@ -112,13 +123,16 @@ class HttpMCPServer:
                         q.put(response)
                     self.send_response(HTTPStatus.ACCEPTED)
                     self.send_header("Content-Length", "0")
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    if server._cors_origin is not None:
+                        self.send_header("Access-Control-Allow-Origin", server._cors_origin)
                     self.end_headers()
                     return
 
                 if response is None:
                     self.send_response(status)
                     self.send_header("Content-Length", "0")
+                    if server._cors_origin is not None:
+                        self.send_header("Access-Control-Allow-Origin", server._cors_origin)
                     self.end_headers()
                     return
 
@@ -126,6 +140,8 @@ class HttpMCPServer:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                if server._cors_origin is not None:
+                    self.send_header("Access-Control-Allow-Origin", server._cors_origin)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -152,7 +168,8 @@ class HttpMCPServer:
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
                     self.send_header("Connection", "keep-alive")
-                    self.send_header("Access-Control-Allow-Origin", "*")
+                    if server._cors_origin is not None:
+                        self.send_header("Access-Control-Allow-Origin", server._cors_origin)
                     self.end_headers()
                     
                     endpoint_uri = f"{server._path}/message?session_id={session_id}"
