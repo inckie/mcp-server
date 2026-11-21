@@ -397,7 +397,7 @@ class ExternalMcpPlugin(Plugin):
 
     def _handle_notification(self, method: str, params: dict[str, Any] | None) -> None:
         if method == "notifications/tools/list_changed" and self._host is not None:
-            self._update_tools()
+            threading.Thread(target=self._update_tools, daemon=True).start()
 
     def _update_tools(self) -> None:
         try:

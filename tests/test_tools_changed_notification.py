@@ -1,6 +1,7 @@
 import io
 import json
 import queue
+import threading
 import time
 from typing import Any
 import pytest
@@ -101,9 +102,18 @@ def test_stdio_server_sends_tool_changed_notification() -> None:
 def test_external_mcp_plugin_handles_list_changed_notification() -> None:
     host = MCPHost(version="1.0.0")
     notifications = []
-    host.add_on_tools_changed_callback(lambda: notifications.append("changed"))
+    updated_event = threading.Event()
+
+    def on_changed() -> None:
+        notifications.append("changed")
+        if len(notifications) >= 2:
+            updated_event.set()
+
+    host.add_on_tools_changed_callback(on_changed)
 
     current_tools = [{"name": "ext_tool_1", "description": "tool 1"}]
+    call_started = threading.Event()
+    allow_call_return = threading.Event()
 
     class FakeClient:
         def __init__(self) -> None:
@@ -111,6 +121,8 @@ def test_external_mcp_plugin_handles_list_changed_notification() -> None:
 
         def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
             if method == "tools/list":
+                call_started.set()
+                assert allow_call_return.wait(timeout=2.0), "call() blocked caller thread"
                 return {"tools": current_tools}
             return {}
 
@@ -127,9 +139,13 @@ def test_external_mcp_plugin_handles_list_changed_notification() -> None:
         {"name": "ext_tool_2", "description": "tool 2"},
     ]
     assert client.on_notification is not None
+    # Must return immediately without blocking on client.call("tools/list")
     client.on_notification("notifications/tools/list_changed", None)
+    assert call_started.wait(timeout=2.0)
+    allow_call_return.set()
 
     # Should have updated capabilities and notified host callbacks
+    assert updated_event.wait(timeout=2.0)
     assert len(notifications) == 2
     assert set(host.list_capabilities("ext_server")) == {"ext_tool_1", "ext_tool_2"}
 
