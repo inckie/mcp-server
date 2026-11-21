@@ -39,7 +39,7 @@ def sse_listener_worker() -> None:
     while True:
         try:
             req = urllib.request.Request(sse_url, headers={"Accept": "text/event-stream"})
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req) as response:
                 print("Bridge SSE connection established.", file=sys.stderr, flush=True)
                 current_event = None
                 current_data = []

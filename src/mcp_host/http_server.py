@@ -178,7 +178,12 @@ class HttpMCPServer:
                     
                     try:
                         while True:
-                            message = q.get()
+                            try:
+                                message = q.get(timeout=20)
+                            except queue.Empty:
+                                self.wfile.write(b": keep-alive\n\n")
+                                self.wfile.flush()
+                                continue
                             if message is None:
                                 break
                             
