@@ -152,7 +152,11 @@ class McpStdioClient:
                 return None
             line_str = line.decode("utf-8").strip()
             if not line_str:
-                break
+                if content_length is not None:
+                    break
+                continue
+            if content_length is None and line_str.startswith(("{", "[")):
+                return json.loads(line_str)
             key, sep, value = line_str.partition(":")
             if sep == ":" and key.strip().lower() == "content-length":
                 try:
@@ -168,9 +172,7 @@ class McpStdioClient:
 
     def _write_message(self, stream: Any, message: dict[str, Any]) -> None:
         body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
-        stream.write(header)
-        stream.write(body)
+        stream.write(body + b"\n")
         stream.flush()
 
 

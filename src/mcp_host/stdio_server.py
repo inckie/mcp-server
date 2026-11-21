@@ -27,6 +27,7 @@ class StdioMCPServer:
         self._server_name = server_name
         self._out_stream: BinaryIO | None = None
         self._out_lock = threading.Lock()
+        self._use_content_length = False
 
     def serve_forever(
         self,
@@ -178,14 +179,22 @@ class StdioMCPServer:
             line = stream.readline()
             if not line:
                 return None
-            if line in (b"\r\n", b"\n"):
-                break
+            stripped = line.strip()
+            if not stripped:
+                if content_length is not None:
+                    break
+                continue
 
-            key, sep, value = line.decode("utf-8").partition(":")
+            if content_length is None and stripped.startswith((b"{", b"[")):
+                self._use_content_length = False
+                return json.loads(stripped.decode("utf-8"))
+
+            key, sep, value = stripped.decode("utf-8").partition(":")
             if sep != ":":
                 continue
             if key.strip().lower() == "content-length":
                 content_length = int(value.strip())
+                self._use_content_length = True
 
         if content_length is None:
             raise JsonRpcError(-32600, "Missing Content-Length header")
@@ -198,9 +207,12 @@ class StdioMCPServer:
 
     def _write_message(self, stream: BinaryIO, message: dict[str, Any]) -> None:
         body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
-        stream.write(header)
-        stream.write(body)
+        if self._use_content_length:
+            header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+            stream.write(header)
+            stream.write(body)
+        else:
+            stream.write(body + b"\n")
         stream.flush()
 
     def _error_response(

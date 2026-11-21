@@ -75,3 +75,24 @@ def test_stdio_framing_roundtrip() -> None:
     response = json.loads(body.decode("utf-8"))
     assert response["result"]["content"][0]["text"] == "9.9.9"
 
+
+def test_stdio_newline_json_roundtrip() -> None:
+    server = _build_server(version="8.8.8")
+
+    request = {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {"name": "host_control.get_version", "arguments": {}},
+    }
+    raw = (json.dumps(request) + "\n").encode("utf-8")
+
+    stdin = io.BytesIO(raw)
+    stdout = io.BytesIO()
+    server.serve_forever(stdin=stdin, stdout=stdout)
+
+    output = stdout.getvalue()
+    assert b"Content-Length:" not in output
+    response = json.loads(output.decode("utf-8").strip())
+    assert response["result"]["content"][0]["text"] == "8.8.8"
+

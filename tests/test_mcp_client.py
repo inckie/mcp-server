@@ -186,22 +186,10 @@ def test_mcp_stdio_client(monkeypatch) -> None:
 
     def responder():
         try:
-            content_length = None
-            while True:
-                line = stdin_buffer.readline()
-                if not line:
-                    return
-                line_str = line.decode("utf-8").strip()
-                if not line_str:
-                    break
-                key, sep, value = line_str.partition(":")
-                if sep == ":" and key.strip().lower() == "content-length":
-                    content_length = int(value.strip())
-            
-            if content_length is None:
+            line = stdin_buffer.readline()
+            if not line:
                 return
-            payload = stdin_buffer.read(content_length)
-            req = json.loads(payload.decode("utf-8"))
+            req = json.loads(line.decode("utf-8"))
             msg_id = req["id"]
             
             resp = {
@@ -209,8 +197,7 @@ def test_mcp_stdio_client(monkeypatch) -> None:
                 "id": msg_id,
                 "result": {"value": 42}
             }
-            resp_bytes = json.dumps(resp).encode("utf-8")
-            stdout_buffer.write(f"Content-Length: {len(resp_bytes)}\r\n\r\n".encode("ascii"))
+            resp_bytes = (json.dumps(resp) + "\n").encode("utf-8")
             stdout_buffer.write(resp_bytes)
         except Exception:
             pass
