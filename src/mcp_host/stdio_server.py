@@ -106,8 +106,9 @@ class StdioMCPServer:
                 plugin_description = self._host.get_plugin_description(plugin_name)
                 for capability_name in self._host.list_capabilities(plugin_name):
                     name = self._tool_name(plugin_name, capability_name)
-                    description = f"{plugin_description} ({plugin_name}.{capability_name})"
                     handler = self._host.get_capability_handler(plugin_name, capability_name)
+                    handler_doc = (getattr(handler, "__doc__", "") or "").strip()
+                    description = handler_doc or f"{plugin_description} ({plugin_name}.{capability_name})"
                     tools.append(
                         {
                             "name": name,

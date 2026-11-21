@@ -28,6 +28,8 @@ def test_initialize_and_tools_list() -> None:
     names = {tool["name"] for tool in list_response["result"]["tools"]}
     assert "host_control.get_version" in names
     assert "host_control.list_plugins" in names
+    by_name = {tool["name"]: tool for tool in list_response["result"]["tools"]}
+    assert by_name["host_control.get_version"]["description"] == "Get the current version of the MCP host."
 
 
 def test_tools_call_and_unknown_method_error() -> None:
