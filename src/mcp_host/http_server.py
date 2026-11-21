@@ -199,6 +199,17 @@ class HttpMCPServer:
 
                 self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
 
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                if server._cors_origin is None:
+                    self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+                    return
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Access-Control-Allow-Origin", server._cors_origin)
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def log_message(self, format: str, *args: Any) -> None:
                 # Keep logs quiet in tool integrations.
                 return
