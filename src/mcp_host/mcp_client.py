@@ -202,7 +202,7 @@ class McpSseClient:
     def _run(self) -> None:
         try:
             req = urllib.request.Request(self.url, headers={"Accept": "text/event-stream"})
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with urllib.request.urlopen(req) as response:
                 current_event = None
                 current_data = []
                 while self.running:
@@ -228,6 +228,9 @@ class McpSseClient:
             pass
         finally:
             self.running = False
+            with self.lock:
+                for q in self.response_queues.values():
+                    q.put({"error": "SSE connection closed"})
 
     def _process_event(self, event: str | None, data: str) -> None:
         if event == "endpoint":
@@ -252,7 +255,7 @@ class McpSseClient:
                 pass
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if self.post_url is None:
+        if not self.running or self.post_url is None:
             raise RuntimeError("SSE client not initialized or connected")
 
         with self.lock:
