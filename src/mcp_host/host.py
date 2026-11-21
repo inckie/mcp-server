@@ -21,7 +21,12 @@ class MCPHost:
         self._broken_plugins: dict[str, dict[str, Any]] = {}
         self._pending_plugins: dict[str, dict[str, Any]] = {}
         self._on_tools_changed_callbacks: list[Callable[[], None]] = []
+        self._rescan_generation: int = 0
         self._lock = threading.RLock()
+
+    def get_rescan_generation(self) -> int:
+        with self._lock:
+            return self._rescan_generation
 
     def add_on_tools_changed_callback(self, callback: Callable[[], None]) -> None:
         with self._lock:
@@ -75,6 +80,7 @@ class MCPHost:
 
     def rescan(self) -> None:
         with self._lock:
+            self._rescan_generation += 1
             for p_name in list(self._plugins.keys()):
                 self.remove_plugin(p_name, notify=False)
             
@@ -84,11 +90,13 @@ class MCPHost:
             from mcp_host.plugin_loader import PluginLoader
             PluginLoader().load_into(self, notify=False)
             
-            import os
             config_path = getattr(self, "config_path", None)
-            if config_path and os.path.exists(config_path):
-                from mcp_host.mcp_client import load_external_mcp_servers
-                load_external_mcp_servers(self, config_path, async_connect=getattr(self, "async_connect", False))
+            async_connect = getattr(self, "async_connect", False)
+
+        import os
+        if config_path and os.path.exists(config_path):
+            from mcp_host.mcp_client import load_external_mcp_servers
+            load_external_mcp_servers(self, config_path, async_connect=async_connect)
 
         self._notify_tools_changed()
 

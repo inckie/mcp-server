@@ -490,12 +490,23 @@ def load_external_mcp_servers(host: MCPHost, config_path: str, async_connect: bo
         return
 
     mcp_servers = config.get("mcpServers", {})
+    generation = host.get_rescan_generation()
     for name, srv_config in mcp_servers.items():
         if async_connect:
             host.record_pending_plugin(name, srv_config)
             
-            def connect_in_background(n: str = name, c: dict[str, Any] = srv_config) -> None:
+            def connect_in_background(
+                n: str = name,
+                c: dict[str, Any] = srv_config,
+                gen: int = generation,
+            ) -> None:
+                if host.get_rescan_generation() != gen:
+                    return
                 success = retry_connect_server(host, n, c)
+                if host.get_rescan_generation() != gen:
+                    if success:
+                        host.remove_plugin(n, notify=False)
+                    return
                 host.remove_pending_plugin(n)
                 if not success:
                     host.record_broken_plugin(n, c)
