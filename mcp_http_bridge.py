@@ -136,11 +136,14 @@ def main():
                             parsed_resp = json.loads(resp_data)
                             if "result" in parsed_resp and "tools" in parsed_resp["result"]:
                                 tools = parsed_resp["result"]["tools"]
+                                new_mapping = {}
                                 for tool in tools:
                                     orig_name = tool.get("name")
                                     if orig_name:
                                         c_name = re.sub(r'[^a-zA-Z0-9_-]', '_', orig_name)
-                                        CLEANED_TO_ORIGINAL[c_name] = orig_name
+                                        new_mapping[c_name] = orig_name
+                                CLEANED_TO_ORIGINAL.clear()
+                                CLEANED_TO_ORIGINAL.update(new_mapping)
                     except Exception as e:
                         print(f"Error during on-demand mapping refresh: {e}", file=sys.stderr, flush=True)
 
@@ -169,12 +172,15 @@ def main():
                             parsed_resp = json.loads(resp_data)
                             if "result" in parsed_resp and "tools" in parsed_resp["result"]:
                                 tools = parsed_resp["result"]["tools"]
+                                new_mapping = {}
                                 for tool in tools:
                                     orig_name = tool.get("name")
                                     if orig_name:
                                         cleaned_name = re.sub(r'[^a-zA-Z0-9_-]', '_', orig_name)
-                                        CLEANED_TO_ORIGINAL[cleaned_name] = orig_name
+                                        new_mapping[cleaned_name] = orig_name
                                         tool["name"] = cleaned_name
+                                CLEANED_TO_ORIGINAL.clear()
+                                CLEANED_TO_ORIGINAL.update(new_mapping)
                                 resp_data = json.dumps(parsed_resp)
                                 print(f"Bridge cleaned tool names and updated mapping. Total tools: {len(tools)}", file=sys.stderr, flush=True)
                         except Exception as e:
