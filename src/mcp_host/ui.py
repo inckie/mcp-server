@@ -219,10 +219,11 @@ class MCPHostUI:
         self.update_tool_listbox()
 
     def retry_connection(self) -> None:
-        if not self.selected_plugin:
+        plugin_name = self.selected_plugin
+        if not plugin_name:
             return
         
-        config = self.host.get_broken_plugin_config(self.selected_plugin)
+        config = self.host.get_broken_plugin_config(plugin_name)
         if not config:
             return
             
@@ -231,13 +232,15 @@ class MCPHostUI:
         
         def attempt():
             from mcp_host.mcp_client import retry_connect_server
-            success = retry_connect_server(self.host, self.selected_plugin, config)
-            self.root.after(0, lambda: self.on_retry_complete(success))
+            success = retry_connect_server(self.host, plugin_name, config)
+            self.root.after(0, lambda: self.on_retry_complete(success, plugin_name))
             
         threading.Thread(target=attempt, daemon=True).start()
 
-    def on_retry_complete(self, success: bool) -> None:
+    def on_retry_complete(self, success: bool, plugin_name: str | None = None) -> None:
         self.retry_button.config(state=tk.NORMAL)
+        if plugin_name is not None and self.selected_plugin != plugin_name:
+            return
         if success:
             self.on_plugin_select(None)
         else:
