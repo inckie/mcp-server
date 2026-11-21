@@ -40,7 +40,7 @@ def test_fetch_xml_sends_headers(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(service, "urlopen", fake_urlopen)
 
-    xml = MiamiMetroMoverService()._fetch_xml("http://example.com/feed")
+    xml = MiamiMetroMoverService()._fetch_json("http://example.com/feed")
 
     assert xml == "<RecordSet />"
     assert captured["url"] == "http://example.com/feed"
@@ -66,7 +66,7 @@ def test_fetch_xml_falls_back_on_403(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(service, "urlopen", fake_urlopen)
 
-    xml = MiamiMetroMoverService()._fetch_xml("http://example.com/feed")
+    xml = MiamiMetroMoverService()._fetch_json("http://example.com/feed")
 
     assert "<LoopID>INN</LoopID>" in xml
     assert called_urls == ["http://example.com/feed", "https://example.com/feed"]
@@ -87,7 +87,7 @@ def test_fetch_xml_raises_clear_error_when_fallback_fails(
     monkeypatch.setattr(service, "urlopen", fake_urlopen)
 
     with pytest.raises(RuntimeError, match="Fallback"):
-        MiamiMetroMoverService()._fetch_xml("http://example.com/feed")
+        MiamiMetroMoverService()._fetch_json("http://example.com/feed")
 
 
 # ---------------------------------------------------------------------------

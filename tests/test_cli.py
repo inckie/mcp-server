@@ -11,6 +11,7 @@ def test_cli_serve_starts_stdio_server(monkeypatch) -> None:
         def serve_forever(self) -> None:
             calls.append("serve")
 
+    monkeypatch.setattr(cli, "load_external_mcp_servers", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "StdioMCPServer", FakeServer)
 
     result = cli.main(["serve"])
@@ -33,6 +34,7 @@ def test_cli_serve_http_starts_http_server(monkeypatch) -> None:
         def serve_forever(self) -> None:
             calls.append(("http", "serve"))
 
+    monkeypatch.setattr(cli, "load_external_mcp_servers", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "StdioMCPServer", FakeStdioServer)
     monkeypatch.setattr(cli, "HttpMCPServer", FakeHttpServer)
 

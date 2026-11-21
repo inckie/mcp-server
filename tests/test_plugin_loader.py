@@ -9,5 +9,5 @@ def test_plugin_loader_loads_host_control() -> None:
 
     assert loaded_plugins == ["host_control"]
     assert host.list_plugins() == ["host_control"]
-    assert set(host.list_capabilities("host_control")) == {"get_version", "list_plugins"}
+    assert set(host.list_capabilities("host_control")) == {"get_version", "list_plugins", "rescan"}
 

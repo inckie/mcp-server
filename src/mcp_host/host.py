@@ -7,9 +7,13 @@ from typing import Any
 from mcp_host.plugin_api import CapabilityHandler, Plugin
 
 
+_DEFAULT_SETTINGS = object()
+
+
 class MCPHost:
-    def __init__(self, version: str) -> None:
+    def __init__(self, version: str, settings_path: str | None | object = _DEFAULT_SETTINGS) -> None:
         self.version = version
+        self._settings_path = settings_path
         self._plugins: dict[str, Plugin] = {}
         self._capabilities: dict[str, dict[str, CapabilityHandler]] = {}
 
@@ -211,7 +215,11 @@ class MCPHost:
         return handler(*args, **kwargs)
 
     # UI State Management Methods
-    def _get_settings_path(self) -> str:
+    def _get_settings_path(self) -> str | None:
+        if self._settings_path is None:
+            return None
+        if isinstance(self._settings_path, str):
+            return self._settings_path
         import os
         root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         return os.path.join(root_dir, ".settings", "ui_state.json")
@@ -220,7 +228,7 @@ class MCPHost:
         import os
         import json
         path = self._get_settings_path()
-        if os.path.exists(path):
+        if path and os.path.exists(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -233,6 +241,8 @@ class MCPHost:
         import os
         import json
         path = self._get_settings_path()
+        if not path:
+            return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
             with open(path, "w", encoding="utf-8") as f:
