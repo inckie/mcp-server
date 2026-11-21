@@ -69,30 +69,35 @@ class McpStdioClient:
                 self.proc.wait()
 
     def _run(self) -> None:
-        while self.running and self.proc and self.proc.stdout:
-            try:
-                msg = self._read_message(self.proc.stdout)
-                if msg is None:
+        try:
+            while self.running and self.proc and self.proc.stdout:
+                try:
+                    msg = self._read_message(self.proc.stdout)
+                    if msg is None:
+                        break
+                    if isinstance(msg, dict):
+                        msg_id = msg.get("id")
+                        if msg_id is not None:
+                            with self.lock:
+                                q = self.response_queues.get(msg_id)
+                            if q is not None:
+                                q.put(msg)
+                        elif "method" in msg:
+                            if self.on_notification:
+                                try:
+                                    self.on_notification(msg["method"], msg.get("params"))
+                                except Exception:
+                                    pass
+                except Exception:
                     break
-                if isinstance(msg, dict):
-                    msg_id = msg.get("id")
-                    if msg_id is not None:
-                        with self.lock:
-                            q = self.response_queues.get(msg_id)
-                        if q is not None:
-                            q.put(msg)
-                    elif "method" in msg:
-                        if self.on_notification:
-                            try:
-                                self.on_notification(msg["method"], msg.get("params"))
-                            except Exception:
-                                pass
-            except Exception:
-                break
-        self.running = False
+        finally:
+            self.running = False
+            with self.lock:
+                for q in self.response_queues.values():
+                    q.put({"error": "Subprocess disconnected"})
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not self.proc or not self.proc.stdin:
+        if not self.running or not self.proc or not self.proc.stdin:
             raise RuntimeError("Subprocess not running")
 
         with self.lock:
@@ -100,19 +105,17 @@ class McpStdioClient:
             req_id = self._request_id
             q: queue.Queue[dict[str, Any]] = queue.Queue()
             self.response_queues[req_id] = q
-
-        request = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": method,
-            "params": params or {},
-        }
-        try:
-            self._write_message(self.proc.stdin, request)
-        except Exception as e:
-            with self.lock:
+            request = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": params or {},
+            }
+            try:
+                self._write_message(self.proc.stdin, request)
+            except Exception as e:
                 self.response_queues.pop(req_id, None)
-            raise RuntimeError(f"Failed to write to subprocess stdin: {e}") from e
+                raise RuntimeError(f"Failed to write to subprocess stdin: {e}") from e
 
         try:
             response = q.get(timeout=30)
