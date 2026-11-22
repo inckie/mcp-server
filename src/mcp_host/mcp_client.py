@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -178,8 +179,9 @@ class McpStdioClient:
 
 
 class McpSseClient:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
         self.url = url
+        self.headers = dict(headers) if headers else {}
         self.post_url: str | None = None
         self.response_queues: dict[int, queue.Queue[dict[str, Any]]] = {}
         self.lock = threading.Lock()
@@ -207,7 +209,8 @@ class McpSseClient:
 
     def _run(self) -> None:
         try:
-            req = urllib.request.Request(self.url, headers={"Accept": "text/event-stream"})
+            req_headers = {**self.headers, "Accept": "text/event-stream"}
+            req = urllib.request.Request(self.url, headers=req_headers)
             with urllib.request.urlopen(req) as response:
                 current_event = None
                 current_data = []
@@ -282,7 +285,7 @@ class McpSseClient:
             req = urllib.request.Request(
                 self.post_url,
                 data=req_data,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **self.headers},
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -317,7 +320,7 @@ class McpSseClient:
         req = urllib.request.Request(
             self.post_url,
             data=req_data,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **self.headers},
             method="POST"
         )
         try:
@@ -328,15 +331,89 @@ class McpSseClient:
 
 
 class McpHttpClient:
-    def __init__(self, url: str) -> None:
+    def __init__(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        password: str | None = None,
+        auth_url: str | None = None,
+    ) -> None:
         self.url = url
+        self.headers = dict(headers) if headers else {}
+        self.password = password
+        if auth_url:
+            self.auth_url = auth_url
+        else:
+            parts = urllib.parse.urlsplit(url)
+            self.auth_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/api/auth/verify", "", ""))
+        self._token: str | None = None
+        self._auth_lock = threading.Lock()
         self._request_id = 0
 
     def start(self) -> None:
-        pass
+        if self.password:
+            self._authenticate()
 
     def close(self) -> None:
         pass
+
+    def _authenticate(self) -> str:
+        with self._auth_lock:
+            req_data = json.dumps({"password": self.password}, separators=(",", ":")).encode("utf-8")
+            req = urllib.request.Request(
+                self.auth_url,
+                data=req_data,
+                headers={"Content-Type": "application/json", **self.headers},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8")
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"Authentication failed at {self.auth_url} (HTTP {e.code}): {detail or e.reason}"
+                ) from e
+            except Exception as e:
+                raise RuntimeError(f"Failed to authenticate at {self.auth_url}: {e}") from e
+
+            token = body.get("token") if isinstance(body, dict) else None
+            if not body.get("success") or not token:
+                raise RuntimeError(f"Authentication rejected at {self.auth_url}: {body}")
+            self._token = str(token)
+            return self._token
+
+    def _build_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", **self.headers}
+        if self._token and "X-FluentOS-Auth" not in headers:
+            headers["X-FluentOS-Auth"] = self._token
+        return headers
+
+    def _post_json(self, payload: dict[str, Any], timeout: int) -> bytes:
+        if self.password and not self._token:
+            self._authenticate()
+
+        req_data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        for attempt in range(2):
+            req = urllib.request.Request(
+                self.url,
+                data=req_data,
+                headers=self._build_headers(),
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and self.password and attempt == 0:
+                    self._authenticate()
+                    continue
+                raise
+        raise RuntimeError("Unreachable")
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._request_id += 1
@@ -347,19 +424,12 @@ class McpHttpClient:
             "method": method,
             "params": params or {},
         }
-        req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
-        req = urllib.request.Request(
-            self.url,
-            data=req_data,
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                response = json.loads(resp.read().decode("utf-8"))
-                if "error" in response:
-                    raise RuntimeError(f"Error from HTTP server: {response['error']}")
-                return response.get("result", {})
+            raw = self._post_json(request_body, timeout=30)
+            response = json.loads(raw.decode("utf-8"))
+            if "error" in response:
+                raise RuntimeError(f"Error from HTTP server: {response['error']}")
+            return response.get("result", {})
         except Exception as e:
             raise RuntimeError(f"Failed to call HTTP server: {e}") from e
 
@@ -369,16 +439,8 @@ class McpHttpClient:
             "method": method,
             "params": params or {},
         }
-        req_data = json.dumps(request_body, separators=(",", ":")).encode("utf-8")
-        req = urllib.request.Request(
-            self.url,
-            data=req_data,
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                resp.read()
+            self._post_json(request_body, timeout=10)
         except Exception as e:
             raise RuntimeError(f"Failed to send notification: {e}") from e
 
@@ -447,10 +509,15 @@ def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bo
             )
         elif "url" in config:
             url = config["url"]
+            headers = config.get("headers")
+            if not isinstance(headers, dict):
+                headers = None
+            password = config.get("password")
+            auth_url = config.get("authUrl") or config.get("auth_url")
             if "sse" in url.lower():
-                client = McpSseClient(url)
+                client = McpSseClient(url, headers=headers)
             else:
-                client = McpHttpClient(url)
+                client = McpHttpClient(url, headers=headers, password=password, auth_url=auth_url)
         else:
             return False
 
