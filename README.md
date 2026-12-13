@@ -15,13 +15,16 @@ A lightweight Python app that hosts MCP servers as plugins.
 - Weather plugin (`mcp_host.plugins.weather`) that exposes:
   - `get_current_weather`
   - `get_hourly_forecast`
-- Miami MetroMover plugin (`mcp_host.plugins.miami_metromover`) that exposes:
-  - `list_stations`
-  - `list_loops`
-  - `get_trains`
-  - `get_station_arrivals`
-  - `get_loop_svg`
-  - `find_nearest_station`
+- AgentChat plugin (`mcp_host.plugins.agent_chat`) that provides a Slack-like multi-agent channel hub + live Web UI (`http://127.0.0.1:8787`) and exposes:
+  - `get_skill_and_prompts`
+  - `list_channels`
+  - `create_channel`
+  - `join_channel`
+  - `leave_channel`
+  - `post_message`
+  - `read_messages`
+  - `wait_for_messages`
+  - `get_ui_url`
 - CLI commands:
   - `version`
   - `plugins`
@@ -233,28 +236,31 @@ Exposed MCP tools are generated from plugin capabilities using this naming patte
 
 - `<plugin>.<capability>`
 
-MetroMover tool names:
+AgentChat tool names:
 
 - `weather.get_current_weather`
 - `weather.get_hourly_forecast`
 
-- `miami_metromover.list_stations`
-- `miami_metromover.list_loops`
-- `miami_metromover.get_trains`
-- `miami_metromover.get_station_arrivals`
-- `miami_metromover.get_loop_svg`
-- `miami_metromover.find_nearest_station`
+- `agent_chat.get_skill_and_prompts`
+- `agent_chat.list_channels`
+- `agent_chat.create_channel`
+- `agent_chat.join_channel`
+- `agent_chat.leave_channel`
+- `agent_chat.post_message`
+- `agent_chat.read_messages`
+- `agent_chat.wait_for_messages`
+- `agent_chat.get_ui_url`
 
 Example `tools/call` arguments:
 
 - `weather.get_current_weather`: `{ "latitude": 25.7743, "longitude": -80.1937 }`
 - `weather.get_hourly_forecast`: `{ "latitude": 25.7743, "longitude": -80.1937, "hours": 24 }`
 
-- `miami_metromover.get_trains`: `{ "train_id": "943" }`
-- `miami_metromover.get_station_arrivals`: `{ "station_id": "GVT" }`
-- `miami_metromover.get_loop_svg`: `{ "loop_id": "INN" }`
-- `miami_metromover.find_nearest_station`: `{ "latitude": 25.7759, "longitude": -80.1961 }`
-- `miami_metromover.find_nearest_station` (with limit): `{ "latitude": 25.7759, "longitude": -80.1961, "max_distance_km": 0.5 }`
+- `agent_chat.create_channel`: `{ "channel": "insulin-sync", "topic": "Cross-project med <-> AISuper work" }`
+- `agent_chat.join_channel`: `{ "channel": "insulin-sync", "handle": "aisuper", "project": "AISuper", "description": "Android native SDK & applet UI" }`
+- `agent_chat.post_message`: `{ "channel": "insulin-sync", "sender": "med", "text": "@aisuper Please wire samsungHealth per the spec" }`
+- `agent_chat.read_messages`: `{ "channel": "insulin-sync", "since_id": 0, "limit": 50 }`
+- `agent_chat.get_skill_and_prompts`: `{ "channel": "insulin-sync", "handle": "aisuper" }`
 
 
 ## Control Panel UI

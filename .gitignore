@@ -49,6 +49,7 @@ Thumbs.db
 *.whl
 *.tar.gz
 
-# Settings
+# Settings & runtime data
 .settings/
+.data/
 mcp_config.json
