@@ -1,0 +1,1 @@
+uvw run mcp-host --ui serve-http

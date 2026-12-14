@@ -25,6 +25,12 @@ A lightweight Python app that hosts MCP servers as plugins.
   - `read_messages`
   - `wait_for_messages`
   - `get_ui_url`
+- Claude Code plugin (`mcp_host.plugins.claude_code`) that delegates tasks to Claude Code with a tool-approval panel (`http://127.0.0.1:8788`) and exposes:
+  - `run_task`
+  - `get_task`
+  - `list_tasks`
+  - `cancel_task`
+  - `get_approval_ui_url`
 - CLI commands:
   - `version`
   - `plugins`
@@ -280,6 +286,58 @@ The control panel allows you to:
 * Enable or disable individual plugins and tools in real-time. Disabled tools are automatically filtered out from `tools/list` client requests and blocked during invocation.
 * View real-time call counts for each plugin and tool.
 * Inspect JSON Schemas for each capability directly.
+
+## Claude Code plugin with tool approvals (`claude_code`)
+
+This plugin lets Antigravity (or any MCP client of this host) hand a task to Claude Code. You approve or deny each tool call Claude makes in a local web panel.
+
+Why not `claude mcp serve`? That command only exposes Claude Code's raw tools (Bash, Read, Edit and so on) to the client. The client's own model does the thinking, so no Claude quota is used, and Claude has no approval step to hook into. This plugin runs the real Claude agent instead.
+
+How it works:
+
+1. `claude_code.run_task(prompt, cwd)` starts `claude -p --output-format stream-json` in `cwd`, on the login from running `claude` once.
+2. The run gets a `--settings` file with a `PreToolUse` **HTTP hook** pointing at `http://127.0.0.1:8788/hook/pre_tool_use/<task>`. Each run uses its own token, and the hook has `onFailure: "block"`, so tool calls are blocked if the panel is down.
+3. The hook checks your saved rules and the current mode. If nothing decides the call, it waits for you in the panel at **http://127.0.0.1:8788**, for up to 5 minutes by default. After that the call is denied.
+4. The client polls `claude_code.get_task(task_id)` until the status is `done`. Each call blocks for at most 25 s, because the stdio bridge gives up on a request after 30 s.
+
+The panel offers these choices:
+
+* **Allow once / Deny**: decides this call only.
+* **Allow for this task**: adds a rule that lasts until this task ends.
+* **Always allow / Always deny**: saves a rule to `.settings/claude_approval_rules.json`. The pattern box is pre-filled; for Bash it is the first word of the command, for example `git *`.
+* **Mode** applies to calls no rule matches. The options are `ask` (the default), `allow_reads` (auto-approve Read/Glob/Grep and other read-only tools), `allow_all` and `deny_all`. Deny rules always win.
+
+Rules are glob patterns over the tool name and its main argument. That argument is the command for Bash, the file path for Read/Edit/Write and the URL for WebFetch. For any other tool, the pattern matches the JSON input. Examples: `Bash` + `npm test*`, `Edit` + `D:\Work\proj\src\*`, `mcp__github__*` + `*`.
+
+MCP clients get no tool to approve calls or change rules, so the agent that delegates the task can't approve its own requests.
+
+Tools: `run_task`, `get_task`, `list_tasks`, `cancel_task`, `get_approval_ui_url`.
+
+Setup:
+
+```powershell
+npm install -g @anthropic-ai/claude-code
+claude            # sign in once with your Claude account, then exit
+uv run -m mcp_host --ui serve-http   # host + approval panel on http://127.0.0.1:8788
+```
+
+Antigravity then connects through the existing bridge (see *Antigravity (IDE) config* above). You don't need a separate `claude mcp serve` entry. Add a workspace rule such as `.agents/rules/claude.md`:
+
+```markdown
+Delegate complex refactors and reverse-engineering analysis to Claude:
+call mcp-host `claude_code.run_task` with an absolute `cwd` and a complete prompt,
+then call `claude_code.get_task` with the returned task_id until status is "done".
+If it is waiting on approvals, tell the user to check http://127.0.0.1:8788.
+```
+
+Settings (environment variables):
+
+| Variable | Default | Meaning |
+| - | - | - |
+| `CLAUDE_APPROVAL_PORT` / `CLAUDE_APPROVAL_HOST` | `8788` / `127.0.0.1` | Where the panel and hook endpoint listen |
+| `CLAUDE_APPROVAL_TIMEOUT` | `300` | Seconds a call waits for you before it is denied |
+| `CLAUDE_APPROVAL_RULES` | `.settings/claude_approval_rules.json` | Rules file |
+| `CLAUDE_CODE_CMD` | `claude` on PATH | Path or JSON list for the Claude CLI |
 
 ## Plugin contract
 
