@@ -3,6 +3,7 @@ from tkinter import ttk
 import json
 import threading
 from mcp_host.host import MCPHost
+from mcp_host.tray import TrayIcon, make_icon_image
 
 
 class MCPHostUI:
@@ -16,6 +17,16 @@ class MCPHostUI:
         self.selected_tool = None
         
         self.setup_ui()
+        # Minimize hides to the tray where supported (not macOS); closing the
+        # window still quits, and must also stop the tray icon's thread.
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.tray = TrayIcon(
+            self.root,
+            "mcp-host",
+            "MCP Host",
+            make_icon_image("M", (40, 110, 200)),
+            on_quit=self.quit,
+        )
         self.refresh_data()
 
     def setup_ui(self) -> None:
@@ -283,7 +294,17 @@ class MCPHostUI:
         if self.selected_plugin and self.selected_tool:
             self.tool_calls_label.config(text=f"Calls: {self.host.get_capability_call_count(self.selected_plugin, self.selected_tool)}")
 
+        if self.tray.available:
+            plugins = self.host.get_all_registered_plugins()
+            broken = sum(1 for p in plugins if self.host.is_plugin_broken(p))
+            status = f"{len(plugins)} plugins" + (f", {broken} broken" if broken else "")
+            self.tray.set_title(f"MCP Host - {status}")
+
         self.root.after(500, self.refresh_data)
+
+    def quit(self) -> None:
+        self.tray.stop()
+        self.root.destroy()
 
     def run(self) -> None:
         self.root.mainloop()
