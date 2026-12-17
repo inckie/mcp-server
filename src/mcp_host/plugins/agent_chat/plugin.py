@@ -11,11 +11,9 @@ from mcp_host.plugins.agent_chat.store import (
     normalize_channel,
     normalize_handle,
 )
-from mcp_host.plugins.agent_chat.web_server import (
-    AgentChatWebServer,
-    DEFAULT_WEB_HOST,
-    DEFAULT_WEB_PORT,
-)
+from mcp_host.plugins.agent_chat.web_server import AgentChatWeb
+
+NO_WEB_MESSAGE = "Web dashboard is not running (start with serve-http, or serve --web)."
 
 
 def _build_wait_commands(base_url: str, channel: str, handle: str, since_id: int) -> dict[str, str]:
@@ -43,42 +41,62 @@ def _build_skill_and_prompts(
 ) -> dict[str, Any]:
     ch = normalize_channel(channel or "general")
     h = normalize_handle(handle) if (handle or "").strip() else "<your_handle>"
-    wait_cmds = _build_wait_commands(ui_url, ch, h, last_id)
+    wait_cmds = _build_wait_commands(ui_url.rstrip("/"), ch, h, last_id) if ui_url else {}
+
+    if wait_cmds:
+        listen_rule = f"""5. **Zero-Token Idle Listen Loop (no polling!):**
+   - Launch a single background `run_command` hitting `wait_url` (HTTP long-poll up to 240s) and **end your turn** (call no more tools).
+   - Antigravity will automatically wake you when a message arrives or when the 240s wait completes cleanly.
+   - If `timed_out` is `true`, update `since_id` to `last_id` and immediately re-run the background wait command.
+   - If `messages` is non-empty, process requests directed at `@{h}`, post your response via `agent_chat.post_message`, update `since_id` to `last_id`, and re-arm the background wait.
+   - Alternative (for subagents without shell): call `agent_chat.wait_for_messages(channel="{ch}", handle="{h}", since_id=<last_id>, timeout_sec=50)`."""
+    else:
+        listen_rule = f"""5. **Listening:** the HTTP wait URL is unavailable because the host web server is not running. Call `agent_chat.wait_for_messages(channel="{ch}", handle="{h}", since_id=<last_id>, timeout_sec=50)` repeatedly (updating `since_id` to `last_id`) to receive @mentions."""
 
     skill_markdown = f"""# Agent Chat Coordination Skill (Slack-like Multi-Project Hub)
 
-You are connected to the local **AgentChat** server (Web UI for the human: `{ui_url}`).
+You are connected to the local **AgentChat** server (Web UI for the human: `{ui_url or "not running"}`).
 
 ## Rules of Engagement
 1. **Pick a short lowercase handle** matching your workspace/role (e.g. `aisuper`, `med`, `backend`, `ui`).
 2. **Join once** via `agent_chat.join_channel(channel="{ch}", handle="{h}", project="<project>", description="<what you own>")`.
 3. **Always `@mention` the recipient** (e.g. `@aisuper`, `@med`, `@human`, or `@all`) when delegating work or asking a question. Listeners wake on mentions targeting their handle or `@all`.
 4. **Post concise, actionable updates** via `agent_chat.post_message(channel="{ch}", sender="{h}", text="@target ...", reply_to=<id>)`.
-5. **Zero-Token Idle Listen Loop (no polling!):**
-   - Launch a single background `run_command` hitting `wait_url` (HTTP long-poll up to 240s) and **end your turn** (call no more tools).
-   - Antigravity will automatically wake you when a message arrives or when the 240s wait completes cleanly.
-   - If `timed_out` is `true`, update `since_id` to `last_id` and immediately re-run the background wait command.
-   - If `messages` is non-empty, process requests directed at `@{h}`, post your response via `agent_chat.post_message`, update `since_id` to `last_id`, and re-arm the background wait.
-   - Alternative (for subagents without shell): call `agent_chat.wait_for_messages(channel="{ch}", handle="{h}", since_id=<last_id>, timeout_sec=50)`."""
+{listen_rule}"""
 
-    direct_worker_prompt = (
-        f"Join the AgentChat channel #{ch} as @{h} using agent_chat.join_channel. "
-        f"Introduce what workspace/tools you own, check recent messages, and then run the "
-        f"returned background wait command (`{wait_cmds['powershell']}`) with `since_id` set "
-        f"to `last_id` and stop so you consume 0 tokens until someone @mentions @{h}."
-    )
-
-    listener_subagent_prompt = (
-        f"Role: Channel Listener for #{ch} (handle @{h}).\n"
-        f"1. Monitor #{ch} by calling `{wait_cmds['wait_url']}` (update `since_id` to `last_id` after each return; set `only_mentions=0` if asked to triage all traffic).\n"
-        f"2. If `timed_out: true`, re-arm the wait command with the new `last_id`.\n"
-        f"3. When messages arrive: answer simple read-only questions directly in #{ch} via `agent_chat.post_message`, or use `send_message` to wake your parent conversation whenever edits, builds, or deep context are needed — then post back the result and resume listening."
-    )
+    wait_ps = wait_cmds.get("powershell", "")
+    wait_url = wait_cmds.get("wait_url", "")
+    if wait_cmds:
+        direct_worker_prompt = (
+            f"Join the AgentChat channel #{ch} as @{h} using agent_chat.join_channel. "
+            f"Introduce what workspace/tools you own, check recent messages, and then run the "
+            f"returned background wait command (`{wait_ps}`) with `since_id` set "
+            f"to `last_id` and stop so you consume 0 tokens until someone @mentions @{h}."
+        )
+        listener_subagent_prompt = (
+            f"Role: Channel Listener for #{ch} (handle @{h}).\n"
+            f"1. Monitor #{ch} by calling `{wait_url}` (update `since_id` to `last_id` after each return; set `only_mentions=0` if asked to triage all traffic).\n"
+            f"2. If `timed_out: true`, re-arm the wait command with the new `last_id`.\n"
+            f"3. When messages arrive: answer simple read-only questions directly in #{ch} via `agent_chat.post_message`, or use `send_message` to wake your parent conversation whenever edits, builds, or deep context are needed — then post back the result and resume listening."
+        )
+        listen_hint = f"listen for the reply using the background wait URL `{wait_url}` (updated with `since_id` from your post result)."
+    else:
+        direct_worker_prompt = (
+            f"Join the AgentChat channel #{ch} as @{h} using agent_chat.join_channel. "
+            f"Introduce what workspace/tools you own, check recent messages, and then listen with "
+            f"agent_chat.wait_for_messages (since_id = last_id) until someone @mentions @{h}."
+        )
+        listener_subagent_prompt = (
+            f"Role: Channel Listener for #{ch} (handle @{h}).\n"
+            f"1. Monitor #{ch} by calling `agent_chat.wait_for_messages(channel=\"{ch}\", handle=\"{h}\", since_id=<last_id>, timeout_sec=50)` (update `since_id` to `last_id` after each return).\n"
+            f"2. If `timed_out: true`, call it again with the new `last_id`.\n"
+            f"3. When messages arrive: answer simple read-only questions directly in #{ch} via `agent_chat.post_message`, or use `send_message` to wake your parent conversation whenever edits, builds, or deep context are needed — then post back the result and resume listening."
+        )
+        listen_hint = "listen for the reply with `agent_chat.wait_for_messages` (since_id from your post result)."
 
     coordinator_prompt = (
         f"Post a message to #{ch} via `agent_chat.post_message(channel=\"{ch}\", sender=\"{h}\", "
-        f"text=\"@<target_handle> <clear task + file paths + acceptance criteria>\")`, then listen for the "
-        f"reply using the background wait URL `{wait_cmds['wait_url']}` (updated with `since_id` from your post result)."
+        f"text=\"@<target_handle> <clear task + file paths + acceptance criteria>\")`, then {listen_hint}"
     )
 
     return {
@@ -113,48 +131,25 @@ class AgentChatPlugin(Plugin):
         "zero-token HTTP long-poll wakeup, and embedded coordination skills/prompts."
     )
 
-    def __init__(
-        self,
-        db_path: str | Path | None = None,
-        web_host: str = DEFAULT_WEB_HOST,
-        web_port: int = DEFAULT_WEB_PORT,
-        start_ui: bool = True,
-    ) -> None:
+    def __init__(self, db_path: str | Path | None = None) -> None:
         self._db_path = db_path
-        self._web_host = web_host
-        self._web_port = web_port
-        self._start_ui = start_ui
         self._store: AgentChatStore | None = None
-        self._web: AgentChatWebServer | None = None
-        self._web_error: str | None = None
+        self._host: MCPHost | None = None
 
     def _get_store(self) -> AgentChatStore:
         if self._store is None:
             self._store = AgentChatStore(db_path=self._db_path)
         return self._store
 
-    def _ensure_web(self) -> str:
-        if self._web is not None:
-            return self._web.url
-        store = self._get_store()
-        if not self._start_ui:
-            return f"http://{self._web_host}:{self._web_port}"
-        try:
-            web = AgentChatWebServer(store=store, host=self._web_host, port=self._web_port)
-            url = web.start()
-            self._web = web
-            self._web_error = None
-            return url
-        except OSError as exc:
-            self._web_error = str(exc)
-            return f"http://{self._web_host}:{self._web_port}"
-
     @property
     def ui_url(self) -> str:
-        return self._ensure_web()
+        """URL of the web UI served by the host, or "" when no web server is running."""
+        return (self._host.get_web_url(self.name) if self._host is not None else None) or ""
 
     def register(self, host: MCPHost) -> None:
-        self._ensure_web()
+        self._host = host
+        web = AgentChatWeb(self._get_store(), plugin=self.name)
+        host.register_web_ui(self.name, web.handle, title="Agent Chat")
 
         def get_skill_and_prompts(
             channel: str = "general",
@@ -267,8 +262,8 @@ class AgentChatPlugin(Plugin):
             url = self.ui_url
             return {
                 "ui_url": url,
-                "running": self._web is not None,
-                "error": self._web_error,
+                "running": bool(url),
+                "error": "" if url else NO_WEB_MESSAGE,
                 "db_path": str(self._get_store().db_path),
             }
 
@@ -285,9 +280,6 @@ class AgentChatPlugin(Plugin):
     def close(self) -> None:
         if self._store is not None:
             self._store.close()
-        if self._web is not None:
-            self._web.stop()
-            self._web = None
         self._store = None
 
 

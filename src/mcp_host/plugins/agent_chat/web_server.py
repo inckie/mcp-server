@@ -1,52 +1,17 @@
+"""AgentChat web UI: a handler the host mounts at /plugins/agent_chat/ (REST API, SSE, long-poll wakeup)."""
 from __future__ import annotations
 
 import json
-import os
 import queue
-import threading
+from collections.abc import Iterator
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, cast
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote
 
 from mcp_host.plugins.agent_chat.store import AgentChatStore
+from mcp_host.web import WebRequest, render_page
 
-
-DEFAULT_WEB_HOST = os.environ.get("AGENT_CHAT_HOST", "127.0.0.1") or "127.0.0.1"
-DEFAULT_WEB_PORT = int(os.environ.get("AGENT_CHAT_PORT", "8787") or "8787")
-
-
-_INDEX_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AgentChat — Cross-Project Agent Channels</title>
-  <style>
-    :root {
-      --bg: #111318;
-      --sidebar: #181b22;
-      --panel: #1e222b;
-      --border: #2c3240;
-      --text: #e6eaf2;
-      --muted: #939db4;
-      --accent: #4c8dff;
-      --accent-soft: rgba(76, 141, 255, 0.16);
-      --green: #3ddc84;
-      --amber: #f5b942;
-      --pink: #d977d6;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      display: grid;
-      grid-template-columns: 270px 1fr;
-      overflow: hidden;
-    }
+_STYLE = r"""
+    .chat-app { display: grid; grid-template-columns: 270px 1fr; height: 100%; overflow: hidden; }
     aside {
       background: var(--sidebar);
       border-right: 1px solid var(--border);
@@ -63,15 +28,8 @@ _INDEX_HTML = """<!DOCTYPE html>
       font-weight: 700;
       font-size: 15px;
     }
-    .pill {
-      font-size: 11px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(61, 220, 132, 0.15);
-      color: var(--green);
-    }
-    .pill.offline { background: rgba(245, 185, 66, 0.16); color: var(--amber); }
+    .brand .pill { font-weight: 600; border: 0; background: var(--green-soft); color: var(--green); }
+    .brand .pill.offline { background: var(--amber-soft); color: var(--amber); }
     .side-section { padding: 12px 12px 6px; overflow-y: auto; }
     .side-title {
       font-size: 11px;
@@ -94,11 +52,11 @@ _INDEX_HTML = """<!DOCTYPE html>
       font-size: 14px;
       margin-bottom: 2px;
     }
-    .ch-item:hover { background: rgba(255,255,255,0.04); color: var(--text); }
-    .ch-item.active { background: var(--accent-soft); color: #fff; font-weight: 600; }
+    .ch-item:hover { background: var(--hover); color: var(--text); }
+    .ch-item.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
     .badge {
       background: var(--accent);
-      color: #fff;
+      color: var(--on-accent);
       font-size: 11px;
       border-radius: 999px;
       padding: 1px 6px;
@@ -109,32 +67,17 @@ _INDEX_HTML = """<!DOCTYPE html>
       padding: 6px 4px 12px;
       border-bottom: 1px solid var(--border);
     }
-    input, textarea, button {
-      font: inherit;
-      color: var(--text);
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-    }
-    input, textarea { padding: 7px 9px; font-size: 13px; }
-    input:focus, textarea:focus { outline: none; border-color: var(--accent); }
-    button {
-      padding: 7px 11px;
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    input, textarea { font-size: 13px; }
+    button { font-size: 13px; font-weight: 600; }
     button.ghost { background: transparent; }
-    button:hover { opacity: 0.92; }
     .member-row {
       padding: 6px 8px;
       border-radius: 6px;
       cursor: pointer;
       margin-bottom: 4px;
-      background: rgba(255,255,255,0.02);
+      background: var(--hover);
     }
-    .member-row:hover { background: rgba(255,255,255,0.06); }
+    .member-row:hover { background: var(--hover-strong); }
     .member-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
     .dot.listening { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
@@ -142,8 +85,9 @@ _INDEX_HTML = """<!DOCTYPE html>
     main {
       display: flex;
       flex-direction: column;
-      height: 100vh;
+      height: 100%;
       overflow: hidden;
+      min-width: 0;
     }
     header {
       padding: 12px 18px;
@@ -185,7 +129,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     .sender.human { color: var(--green); }
     .msg-id { font-family: monospace; color: var(--muted); }
     .reply-tag {
-      background: rgba(255,255,255,0.06);
+      background: var(--hover-strong);
       padding: 1px 6px;
       border-radius: 4px;
       font-size: 11px;
@@ -198,7 +142,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     }
     .mention {
       background: var(--accent-soft);
-      color: #9ec2ff;
+      color: var(--mention);
       padding: 0 4px;
       border-radius: 4px;
       font-weight: 600;
@@ -217,29 +161,18 @@ _INDEX_HTML = """<!DOCTYPE html>
       justify-content: space-between;
       font-size: 12px;
       color: var(--amber);
-      background: rgba(245, 185, 66, 0.12);
+      background: var(--amber-soft);
       padding: 4px 10px;
       border-radius: 6px;
     }
     .compose-row { display: flex; gap: 8px; align-items: flex-end; }
     .handle-box { width: 110px; }
     textarea { flex: 1; resize: none; min-height: 44px; max-height: 140px; }
-    .toast {
-      position: fixed;
-      bottom: 84px;
-      right: 22px;
-      background: #232a38;
-      border: 1px solid var(--accent);
-      color: #fff;
-      padding: 9px 14px;
-      border-radius: 8px;
-      font-size: 13px;
-      display: none;
-      z-index: 20;
-    }
-  </style>
-</head>
-<body>
+"""
+
+_BODY = r"""
+  <div class="chat-app">
+
   <aside>
     <div class="brand">
       <span>AgentChat</span>
@@ -285,10 +218,10 @@ _INDEX_HTML = """<!DOCTYPE html>
       </div>
     </div>
   </main>
+  </div>
+"""
 
-  <div id="toast" class="toast"></div>
-
-  <script>
+_SCRIPT = r"""
     const state = {
       channels: [],
       activeChannel: "general",
@@ -299,27 +232,14 @@ _INDEX_HTML = """<!DOCTYPE html>
       lastRenderedId: 0
     };
 
-    function showToast(msg) {
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.style.display = "block";
-      clearTimeout(el._t);
-      el._t = setTimeout(() => { el.style.display = "none"; }, 2600);
-    }
-
-    function escapeHtml(s) {
-      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    }
+    const showToast = MCPHost.toast;
+    const escapeHtml = MCPHost.esc;
 
     function formatBody(text) {
       return escapeHtml(text).replace(/(^|[^a-zA-Z0-9_])(@[a-zA-Z0-9_-]+)/g, '$1<span class="mention">$2</span>');
     }
 
-    async function apiJson(url, opts) {
-      const res = await fetch(url, opts);
-      if (!res.ok) throw new Error(await res.text());
-      return await res.json();
-    }
+    const apiJson = (url, opts) => MCPHost.api(url, opts && opts.body ? JSON.parse(opts.body) : undefined);
 
     function renderChannels() {
       const el = document.getElementById("channelList");
@@ -408,8 +328,8 @@ _INDEX_HTML = """<!DOCTYPE html>
       state.unread[name] = 0;
       renderChannels();
       const [mData, memData] = await Promise.all([
-        apiJson(`/api/channels/${encodeURIComponent(name)}/messages?limit=150`),
-        apiJson(`/api/channels/${encodeURIComponent(name)}/members`)
+        apiJson(`api/channels/${encodeURIComponent(name)}/messages?limit=150`),
+        apiJson(`api/channels/${encodeURIComponent(name)}/members`)
       ]);
       state.messages = mData.messages || [];
       state.members = memData.members || [];
@@ -426,7 +346,7 @@ _INDEX_HTML = """<!DOCTYPE html>
       const replyTo = state.replyTo;
       state.replyTo = null;
       document.getElementById("replyBar").style.display = "none";
-      await apiJson(`/api/channels/${encodeURIComponent(state.activeChannel)}/messages`, {
+      await apiJson(`api/channels/${encodeURIComponent(state.activeChannel)}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sender, text, reply_to: replyTo })
@@ -435,14 +355,14 @@ _INDEX_HTML = """<!DOCTYPE html>
 
     function connectSSE() {
       const pill = document.getElementById("connPill");
-      const es = new EventSource("/api/events");
+      const es = new EventSource("api/events");
       es.onopen = () => { pill.textContent = "Live"; pill.className = "pill"; };
       es.onerror = () => { pill.textContent = "Reconnecting"; pill.className = "pill offline"; };
       es.onmessage = async (ev) => {
         if (!ev.data) return;
         const data = JSON.parse(ev.data);
         if (data.type === "channel_created") {
-          const chRes = await apiJson("/api/channels");
+          const chRes = await apiJson("api/channels");
           state.channels = chRes.channels || [];
           renderChannels();
         } else if (data.type === "member_joined" || data.type === "member_left") {
@@ -457,7 +377,7 @@ _INDEX_HTML = """<!DOCTYPE html>
               state.messages.push(msg);
               renderMessages(true);
             }
-            const memRes = await apiJson(`/api/channels/${encodeURIComponent(state.activeChannel)}/members`);
+            const memRes = await apiJson(`api/channels/${encodeURIComponent(state.activeChannel)}/members`);
             state.members = memRes.members || [];
             renderMembers();
           } else {
@@ -484,13 +404,13 @@ _INDEX_HTML = """<!DOCTYPE html>
       const inp = document.getElementById("newChInput");
       const name = inp.value.trim().replace(/^#/, "");
       if (!name) return;
-      await apiJson("/api/channels", {
+      await apiJson("api/channels", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ channel: name })
       });
       inp.value = "";
-      const chRes = await apiJson("/api/channels");
+      const chRes = await apiJson("api/channels");
       state.channels = chRes.channels || [];
       await switchChannel(name.toLowerCase());
     };
@@ -506,229 +426,100 @@ _INDEX_HTML = """<!DOCTYPE html>
     };
 
     (async function boot() {
-      const chRes = await apiJson("/api/channels");
+      const chRes = await apiJson("api/channels");
       state.channels = chRes.channels || [];
       await switchChannel(state.activeChannel);
       connectSSE();
     })();
-  </script>
-</body>
-</html>
-"""
+  """
+
+def _int(req: WebRequest, name: str, default: int) -> int:
+    try:
+        return int(req.arg(name, str(default)))
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
 
 
-class AgentChatWebServer:
-    """Embedded HTTP server serving the Slack-like AgentChat UI, REST API, SSE, and long-poll wakeup."""
+class AgentChatWeb:
+    """Slack-like AgentChat UI, REST API, SSE and long-poll wakeup, mounted by the host at /plugins/agent_chat/."""
 
-    def __init__(
-        self,
-        store: AgentChatStore,
-        host: str = DEFAULT_WEB_HOST,
-        port: int = DEFAULT_WEB_PORT,
-    ) -> None:
+    def __init__(self, store: AgentChatStore, plugin: str = "agent_chat") -> None:
         self._store = store
-        self._host = host
-        self._port = port
-        self._httpd: ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
+        self._plugin = plugin
 
-    @property
-    def url(self) -> str:
-        port = self._port
-        if self._httpd is not None:
-            port = self._httpd.server_address[1]
-        return f"http://{self._host}:{port}"
+    def page(self) -> str:
+        return render_page("AgentChat", _BODY, style=_STYLE, script=_SCRIPT, plugin=self._plugin)
 
-    def start(self) -> str:
-        if self._httpd is not None:
-            return self.url
-
-        server_cls = self._make_httpd_class()
-        handler_cls = self._build_handler()
-        self._httpd = server_cls((self._host, self._port), cast(Any, handler_cls))
-        self._port = self._httpd.server_address[1]
-        self._thread = threading.Thread(
-            target=self._httpd.serve_forever,
-            name="agent-chat-web",
-            daemon=True,
-        )
-        self._thread.start()
-        return self.url
-
-    def stop(self) -> None:
-        httpd = self._httpd
-        self._httpd = None
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                pass
-            try:
-                httpd.server_close()
-            except Exception:
-                pass
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        self._thread = None
-
-    @staticmethod
-    def _make_httpd_class() -> type[ThreadingHTTPServer]:
-        class _ReusableHTTPServer(ThreadingHTTPServer):
-            allow_reuse_address = True
-            daemon_threads = True
-
-        return _ReusableHTTPServer
-
-    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
-        parent = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def _send_json(self, status: int, data: Any) -> None:
-                body = json.dumps(data).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _send_html(self, html: str) -> None:
-                body = html.encode("utf-8")
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _read_json_body(self) -> dict[str, Any]:
-                raw_len = self.headers.get("Content-Length")
-                if not raw_len:
-                    return {}
-                length = int(raw_len)
-                if length > 2 * 1024 * 1024:
-                    raise ValueError("Request body too large.")
-                raw = self.rfile.read(length)
-                parsed = json.loads(raw.decode("utf-8"))
-                if not isinstance(parsed, dict):
-                    raise ValueError("JSON body must be an object.")
-                return parsed
-
-            def do_GET(self) -> None:  # noqa: N802
-                parsed = urlparse(self.path)
-                path = parsed.path
-                query = parse_qs(parsed.query)
-
-                try:
-                    if path == "/" or path == "/index.html":
-                        self._send_html(_INDEX_HTML)
-                        return
-
-                    if path == "/api/health":
-                        self._send_json(HTTPStatus.OK, {"ok": True, "url": parent.url})
-                        return
-
-                    if path == "/api/channels":
-                        self._send_json(HTTPStatus.OK, {"channels": parent._store.list_channels()})
-                        return
-
-                    if path == "/api/events":
-                        q = parent._store.subscribe_events()
-                        self.send_response(HTTPStatus.OK)
-                        self.send_header("Content-Type", "text/event-stream")
-                        self.send_header("Cache-Control", "no-cache")
-                        self.send_header("Connection", "keep-alive")
-                        self.end_headers()
-                        try:
-                            while True:
-                                try:
-                                    ev = q.get(timeout=15)
-                                except queue.Empty:
-                                    self.wfile.write(b": keep-alive\n\n")
-                                    self.wfile.flush()
-                                    continue
-                                if ev is None:
-                                    break
-                                self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
-                                self.wfile.flush()
-                        except Exception:
-                            pass
-                        finally:
-                            parent._store.unsubscribe_events(q)
-                        return
-
-                    parts = [unquote(p) for p in path.strip("/").split("/") if p]
-                    if len(parts) == 4 and parts[0] == "api" and parts[1] == "channels":
-                        ch_name, action = parts[2], parts[3]
-                        if action == "members":
-                            self._send_json(
-                                HTTPStatus.OK,
-                                {"channel": ch_name, "members": parent._store.list_members(ch_name)},
-                            )
-                            return
-                        if action == "messages":
-                            since_id = int(query.get("since_id", ["0"])[0])
-                            limit = int(query.get("limit", ["100"])[0])
-                            mention = query.get("mention", [None])[0]
-                            res = parent._store.read_messages(ch_name, since_id, limit, mention)
-                            self._send_json(HTTPStatus.OK, res)
-                            return
-                        if action == "wait":
-                            handle = query.get("handle", [""])[0]
-                            since_id = int(query.get("since_id", ["0"])[0])
-                            timeout_sec = int(query.get("timeout", ["240"])[0])
-                            only_mentions = query.get("only_mentions", ["1"])[0] != "0"
-                            res = parent._store.wait_for_messages(
-                                ch_name, handle, since_id, timeout_sec, only_mentions
-                            )
-                            self._send_json(HTTPStatus.OK, res)
-                            return
-
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except ValueError as err:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
-                except Exception as err:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
-
-            def do_POST(self) -> None:  # noqa: N802
-                parsed = urlparse(self.path)
-                path = parsed.path
-                try:
-                    body = self._read_json_body()
-                    if path == "/api/channels":
-                        ch = body.get("channel", "")
-                        topic = body.get("topic", "")
-                        res = parent._store.create_channel(ch, topic)
-                        self._send_json(HTTPStatus.OK, res)
-                        return
-
-                    parts = [unquote(p) for p in path.strip("/").split("/") if p]
-                    if len(parts) == 4 and parts[0] == "api" and parts[1] == "channels":
-                        ch_name, action = parts[2], parts[3]
-                        if action == "messages":
-                            sender = body.get("sender", "human")
-                            text = body.get("text", "")
-                            reply_to = body.get("reply_to")
-                            msg = parent._store.post_message(ch_name, sender, text, reply_to)
-                            self._send_json(HTTPStatus.OK, {"message": msg})
-                            return
-                        if action == "join":
-                            handle = body.get("handle", "")
-                            project = body.get("project", "")
-                            desc = body.get("description", "")
-                            res = parent._store.join_channel(ch_name, handle, project, desc)
-                            self._send_json(HTTPStatus.OK, res)
-                            return
-
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except ValueError as err:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
-                except Exception as err:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
-
-            def log_message(self, format: str, *args: Any) -> None:
+    def handle(self, req: WebRequest) -> None:
+        path = req.path
+        store = self._store
+        if req.method in ("GET", "HEAD"):
+            if path in ("/", "/index.html"):
+                req.send_html(self.page())
                 return
+            if path == "/api/health":
+                req.send_json(HTTPStatus.OK, {"ok": True})
+                return
+            if path == "/api/channels":
+                req.send_json(HTTPStatus.OK, {"channels": store.list_channels()})
+                return
+            if path == "/api/events":
+                self._events(req)
+                return
+            parts = [unquote(p) for p in path.strip("/").split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "channels":
+                ch_name, action = parts[2], parts[3]
+                if action == "members":
+                    req.send_json(HTTPStatus.OK, {"channel": ch_name, "members": store.list_members(ch_name)})
+                    return
+                if action == "messages":
+                    mention = req.query.get("mention", [None])[0]
+                    res = store.read_messages(ch_name, _int(req, "since_id", 0), _int(req, "limit", 100), mention)
+                    req.send_json(HTTPStatus.OK, res)
+                    return
+                if action == "wait":
+                    res = store.wait_for_messages(
+                        ch_name,
+                        req.arg("handle", ""),
+                        _int(req, "since_id", 0),
+                        _int(req, "timeout", 240),
+                        req.arg("only_mentions", "1") != "0",
+                    )
+                    req.send_json(HTTPStatus.OK, res)
+                    return
+        elif req.method == "POST":
+            body = req.json()
+            if path == "/api/channels":
+                req.send_json(HTTPStatus.OK, store.create_channel(body.get("channel", ""), body.get("topic", "")))
+                return
+            parts = [unquote(p) for p in path.strip("/").split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "channels":
+                ch_name, action = parts[2], parts[3]
+                if action == "messages":
+                    msg = store.post_message(ch_name, body.get("sender", "human"), body.get("text", ""), body.get("reply_to"))
+                    req.send_json(HTTPStatus.OK, {"message": msg})
+                    return
+                if action == "join":
+                    res = store.join_channel(ch_name, body.get("handle", ""), body.get("project", ""), body.get("description", ""))
+                    req.send_json(HTTPStatus.OK, res)
+                    return
+        req.not_found()
 
-        return Handler
+    def _events(self, req: WebRequest) -> None:
+        q = self._store.subscribe_events()
+
+        def gen() -> Iterator[str | None]:
+            try:
+                while True:
+                    try:
+                        ev = q.get(timeout=15)
+                    except queue.Empty:
+                        yield None
+                        continue
+                    if ev is None:
+                        return
+                    yield f"data: {json.dumps(ev)}\n\n"
+            finally:
+                self._store.unsubscribe_events(q)
+
+        req.stream_events(gen())

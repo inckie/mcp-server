@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import threading
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from mcp_host.plugin_api import CapabilityHandler, Plugin
+
+if TYPE_CHECKING:
+    from mcp_host.web import WebRequest, WebUI
 
 
 _DEFAULT_SETTINGS = object()
@@ -26,6 +29,8 @@ class MCPHost:
         self._pending_plugins: dict[str, dict[str, Any]] = {}
         self._on_tools_changed_callbacks: list[Callable[[], None]] = []
         self._rescan_generation: int = 0
+        self._web_uis: dict[str, WebUI] = {}
+        self.web_base_url: str | None = None
         self._lock = threading.RLock()
 
     def get_rescan_generation(self) -> int:
@@ -78,9 +83,48 @@ class MCPHost:
             self._capabilities.pop(plugin_name, None)
             self._broken_plugins.pop(plugin_name, None)
             self._pending_plugins.pop(plugin_name, None)
+            self._web_uis.pop(plugin_name, None)
 
         if plugin and notify:
             self._notify_tools_changed()
+
+    # Web UI registry
+    def register_web_ui(
+        self,
+        plugin_name: str,
+        handler: Callable[["WebRequest"], None],
+        title: str | None = None,
+        origin_exempt: tuple[str, ...] = (),
+    ) -> None:
+        from mcp_host.web.webui import WebUI
+
+        with self._lock:
+            if plugin_name not in self._plugins:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            self._web_uis[plugin_name] = WebUI(
+                plugin=plugin_name,
+                handler=handler,
+                title=title or plugin_name,
+                origin_exempt=tuple(origin_exempt),
+            )
+
+    def get_web_ui(self, plugin_name: str) -> "WebUI | None":
+        with self._lock:
+            return self._web_uis.get(plugin_name)
+
+    def list_web_uis(self) -> "list[WebUI]":
+        with self._lock:
+            return [u for n, u in self._web_uis.items() if n in self._plugins]
+
+    def set_web_base_url(self, url: str | None) -> None:
+        with self._lock:
+            self.web_base_url = url.rstrip("/") if url else None
+
+    def get_web_url(self, plugin_name: str) -> str | None:
+        with self._lock:
+            if self.web_base_url is None or plugin_name not in self._web_uis:
+                return None
+            return f"{self.web_base_url}/plugins/{plugin_name}/"
 
     def rescan(self) -> None:
         with self._lock:

@@ -28,7 +28,7 @@ def test_cli_serve_http_starts_http_server(monkeypatch) -> None:
             calls.append(("stdio", "init"))
 
     class FakeHttpServer:
-        def __init__(self, mcp_server, host: str, port: int, path: str):
+        def __init__(self, mcp_server, host: str, port: int, path: str, **kwargs):
             calls.append(("http", f"init:{host}:{port}:{path}"))
 
         def serve_forever(self) -> None:

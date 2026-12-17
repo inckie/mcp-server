@@ -2,8 +2,42 @@ import tkinter as tk
 from tkinter import ttk
 import json
 import threading
+import webbrowser
+from pathlib import Path
 from mcp_host.host import MCPHost
 from mcp_host.tray import TrayIcon, make_icon_image
+
+
+SETTINGS_PATH = Path.home() / ".mcp_host" / "ui_settings.json"
+
+LIGHT_PALETTE = {
+    "bg": "#dcdad5", "fg": "#000000", "field_bg": "#ffffff",
+    "button_bg": "#dcdad5", "button_active": "#ececec", "disabled_fg": "#999999",
+    "select_bg": "#4a6984", "select_fg": "#ffffff", "border": "#9e9a91",
+    "trough": "#c3c3bf", "indicator_bg": "#ffffff",
+}
+DARK_PALETTE = {
+    "bg": "#2b2b2b", "fg": "#e0e0e0", "field_bg": "#1e1e1e",
+    "button_bg": "#3c3f41", "button_active": "#4c5052", "disabled_fg": "#777777",
+    "select_bg": "#3d6a99", "select_fg": "#ffffff", "border": "#555555",
+    "trough": "#232323", "indicator_bg": "#1e1e1e",
+}
+
+
+def load_ui_settings() -> dict:
+    try:
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_ui_settings(settings: dict) -> None:
+    try:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_PATH.write_text(json.dumps(settings), encoding="utf-8")
+    except Exception:
+        pass
 
 
 class MCPHostUI:
@@ -16,7 +50,9 @@ class MCPHostUI:
         self.selected_plugin = None
         self.selected_tool = None
         
+        self.dark_mode_var = tk.BooleanVar(value=bool(load_ui_settings().get("dark_mode", False)))
         self.setup_ui()
+        self.apply_theme(self.dark_mode_var.get())
         # Minimize hides to the tray where supported (not macOS); closing the
         # window still quits, and must also stop the tray icon's thread.
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -60,6 +96,14 @@ class MCPHostUI:
         
         self.rescan_button = ttk.Button(left_frame, text="Rescan Config", command=self.rescan_config)
         self.rescan_button.pack(anchor=tk.W, padx=5, pady=2)
+
+        self.web_button = ttk.Button(left_frame, text="Open Web Dashboard", command=self.open_web_dashboard, state=tk.DISABLED)
+        self.web_button.pack(anchor=tk.W, padx=5, pady=2)
+
+        self.dark_mode_check = ttk.Checkbutton(
+            left_frame, text="Dark mode", variable=self.dark_mode_var, command=self.toggle_dark_mode
+        )
+        self.dark_mode_check.pack(anchor=tk.W, padx=5, pady=2)
         
         # Middle Pane (Tools List)
         middle_frame = ttk.LabelFrame(paned, text="Tools")
@@ -103,6 +147,48 @@ class MCPHostUI:
         
         # Initial populate
         self.update_plugin_listbox()
+
+    def toggle_dark_mode(self) -> None:
+        dark = self.dark_mode_var.get()
+        self.apply_theme(dark)
+        settings = load_ui_settings()
+        settings["dark_mode"] = dark
+        save_ui_settings(settings)
+
+    def apply_theme(self, dark: bool) -> None:
+        c = DARK_PALETTE if dark else LIGHT_PALETTE
+        style = ttk.Style()
+        self.root.configure(bg=c["bg"])
+        style.configure(".", background=c["bg"], foreground=c["fg"],
+                        bordercolor=c["border"], troughcolor=c["trough"],
+                        fieldbackground=c["field_bg"])
+        style.configure("TFrame", background=c["bg"])
+        style.configure("TLabel", background=c["bg"], foreground=c["fg"])
+        style.configure("TLabelframe", background=c["bg"], bordercolor=c["border"])
+        style.configure("TLabelframe.Label", background=c["bg"], foreground=c["fg"])
+        style.configure("TButton", background=c["button_bg"], foreground=c["fg"],
+                        bordercolor=c["border"])
+        style.map("TButton",
+                  background=[("disabled", c["bg"]), ("pressed", c["button_active"]), ("active", c["button_active"])],
+                  foreground=[("disabled", c["disabled_fg"])])
+        style.configure("TCheckbutton", background=c["bg"], foreground=c["fg"],
+                        indicatorbackground=c["indicator_bg"], indicatorforeground=c["fg"])
+        style.map("TCheckbutton",
+                  background=[("active", c["bg"])],
+                  foreground=[("disabled", c["disabled_fg"])],
+                  indicatorbackground=[("disabled", c["bg"]), ("pressed", c["indicator_bg"])])
+        style.configure("TPanedwindow", background=c["bg"])
+        style.configure("Sash", background=c["bg"], bordercolor=c["border"])
+        style.configure("TScrollbar", background=c["button_bg"], troughcolor=c["trough"],
+                        bordercolor=c["border"], arrowcolor=c["fg"])
+        style.map("TScrollbar", background=[("active", c["button_active"])])
+        for lb in (self.plugin_listbox, self.tool_listbox):
+            lb.config(bg=c["field_bg"], fg=c["fg"], selectbackground=c["select_bg"],
+                      selectforeground=c["select_fg"], highlightbackground=c["bg"],
+                      highlightcolor=c["select_bg"])
+        self.schema_text.config(bg=c["field_bg"], fg=c["fg"], insertbackground=c["fg"],
+                                selectbackground=c["select_bg"], selectforeground=c["select_fg"],
+                                highlightbackground=c["bg"])
 
     def update_plugin_listbox(self) -> None:
         plugins = self.host.get_all_registered_plugins()
@@ -268,7 +354,13 @@ class MCPHostUI:
                 
         threading.Thread(target=attempt, daemon=True).start()
 
+    def open_web_dashboard(self) -> None:
+        url = self.host.web_base_url
+        if url:
+            webbrowser.open(url)
+
     def refresh_data(self) -> None:
+        self.web_button.config(state=tk.NORMAL if self.host.web_base_url else tk.DISABLED)
         # Remember selections
         p_sel = self.plugin_listbox.curselection()
         t_sel = self.tool_listbox.curselection()

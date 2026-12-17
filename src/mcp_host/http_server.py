@@ -1,26 +1,37 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse, parse_qs
 
 from mcp_host.stdio_server import StdioMCPServer
+from mcp_host.web.request import WebRequest
+
+if TYPE_CHECKING:
+    from mcp_host.web.app import HostWebApp
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
 
 
 class HttpMCPServer:
     def __init__(
         self,
-        mcp_server: StdioMCPServer,
+        mcp_server: StdioMCPServer | None,
         host: str = "127.0.0.1",
         port: int = 8000,
         path: str = "/mcp",
         cors_origin: str | None = None,
         max_body_bytes: int = 10 * 1024 * 1024,
+        web_app: "HostWebApp | None" = None,
     ) -> None:
         if not path.startswith("/"):
             path = f"/{path}"
@@ -31,11 +42,58 @@ class HttpMCPServer:
         self._path = path
         self._cors_origin = cors_origin
         self._max_body_bytes = max_body_bytes
+        self._web_app = web_app
+        self._httpd: _Server | None = None
+        self._thread: threading.Thread | None = None
         
         self._sessions: dict[str, queue.Queue] = {}
         self._sessions_lock = threading.Lock()
         
-        self._mcp_server._host.add_on_tools_changed_callback(self._on_tools_changed)
+        if self._mcp_server is not None:
+            self._mcp_server._host.add_on_tools_changed_callback(self._on_tools_changed)
+
+    @property
+    def web_app(self) -> "HostWebApp | None":
+        return self._web_app
+
+    @property
+    def url(self) -> str:
+        port = self._httpd.server_address[1] if self._httpd is not None else self._port
+        host = "127.0.0.1" if self._host in ("", "0.0.0.0") else self._host
+        if ":" in host:
+            host = f"[{host}]"
+        return f"http://{host}:{port}"
+
+    def _bind(self) -> _Server:
+        handler_cls = self._build_handler()
+        httpd = _Server((self._host, self._port), cast(Any, handler_cls))
+        self._httpd = httpd
+        if self._web_app is not None:
+            self._web_app.host.set_web_base_url(self.url)
+        return httpd
+
+    def start(self) -> str:
+        httpd = self._bind()
+        self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self.url
+
+    def stop(self) -> None:
+        httpd, self._httpd = self._httpd, None
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+        if self._web_app is not None:
+            self._web_app.host.set_web_base_url(None)
+
+    def _delegate(self, handler: BaseHTTPRequestHandler, method: str) -> None:
+        if self._web_app is None:
+            handler.send_error(HTTPStatus.NOT_FOUND)
+            return
+        self._web_app.dispatch(WebRequest(handler, method))
 
     def _on_tools_changed(self) -> None:
         message = {
@@ -47,11 +105,15 @@ class HttpMCPServer:
                 q.put(message)
 
     def serve_forever(self) -> None:
-        handler_cls = self._build_handler()
-        httpd = ThreadingHTTPServer((self._host, self._port), cast(Any, handler_cls))
-        httpd.serve_forever()
+        httpd = self._bind()
+        try:
+            httpd.serve_forever()
+        finally:
+            if self._web_app is not None:
+                self._web_app.host.set_web_base_url(None)
 
     def handle_json_rpc(self, message: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+        assert self._mcp_server is not None
         response = self._mcp_server.process_message(message)
         if response is None:
             return HTTPStatus.NO_CONTENT, None
@@ -68,8 +130,8 @@ class HttpMCPServer:
                 is_legacy = parsed_url.path == server._path
                 is_message = parsed_url.path == server._path + "/message"
 
-                if not is_legacy and not is_message:
-                    self.send_error(HTTPStatus.NOT_FOUND)
+                if (not is_legacy and not is_message) or server._mcp_server is None:
+                    server._delegate(self, "POST")
                     return
 
                 session_id = None
@@ -157,7 +219,7 @@ class HttpMCPServer:
                     self.wfile.write(body)
                     return
 
-                if parsed_url.path == server._path + "/sse":
+                if server._mcp_server is not None and parsed_url.path == server._path + "/sse":
                     session_id = str(uuid.uuid4())
                     q: queue.Queue = queue.Queue()
                     
@@ -197,7 +259,13 @@ class HttpMCPServer:
                             server._sessions.pop(session_id, None)
                     return
 
-                self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+                if server._web_app is None:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                server._delegate(self, "GET")
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                server._delegate(self, "HEAD")
 
             def do_OPTIONS(self) -> None:  # noqa: N802
                 if server._cors_origin is None:

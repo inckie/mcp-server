@@ -15,7 +15,7 @@ A lightweight Python app that hosts MCP servers as plugins.
 - Weather plugin (`mcp_host.plugins.weather`) that exposes:
   - `get_current_weather`
   - `get_hourly_forecast`
-- AgentChat plugin (`mcp_host.plugins.agent_chat`) that provides a Slack-like multi-agent channel hub + live Web UI (`http://127.0.0.1:8787`) and exposes:
+- AgentChat plugin (`mcp_host.plugins.agent_chat`) that provides a Slack-like multi-agent channel hub + live Web UI (`http://127.0.0.1:8000/plugins/agent_chat/`) and exposes:
   - `get_skill_and_prompts`
   - `list_channels`
   - `create_channel`
@@ -25,7 +25,7 @@ A lightweight Python app that hosts MCP servers as plugins.
   - `read_messages`
   - `wait_for_messages`
   - `get_ui_url`
-- Claude Code plugin (`mcp_host.plugins.claude_code`) that delegates tasks to Claude Code with a tool-approval panel (`http://127.0.0.1:8788`) and exposes:
+- Claude Code plugin (`mcp_host.plugins.claude_code`) that delegates tasks to Claude Code with a tool-approval panel (`http://127.0.0.1:8000/plugins/claude_code/`) and exposes:
   - `run_task`
   - `get_task`
   - `list_tasks`
@@ -269,6 +269,19 @@ Example `tools/call` arguments:
 - `agent_chat.get_skill_and_prompts`: `{ "channel": "insulin-sync", "handle": "aisuper" }`
 
 
+## Web dashboard
+
+The host serves a web dashboard on the same port as `serve-http` (default `http://127.0.0.1:8000/`). It shows plugins, their tools and call counts, lets you enable/disable them, and links to plugin UIs.
+
+* Plugin UIs live under `/plugins/<name>/`, for example `/plugins/agent_chat/` and `/plugins/claude_code/`. They share the dashboard's CSS and nav bar.
+* `serve-http --no-web` turns the dashboard and plugin UIs off (only `/mcp` is served).
+* In stdio mode (`serve`) there is no web server by default. Use `serve --web [--web-host H] [--web-port P]` (default `127.0.0.1:8000`) to start a web-only server in the background.
+* `claude_code` requires the web server (it hosts the approval panel and hook endpoint). `agent_chat` works without it, but then has no UI and no HTTP wait URL; agents use `agent_chat.wait_for_messages` instead.
+
+### Web UIs for plugin authors
+
+In `register(host)`, call `host.register_web_ui(self.name, handler, title="My Plugin")`. The handler receives a `WebRequest` (`req.method`, `req.path` relative to `/plugins/<name>`, `req.json()`, `req.arg(name)`) and must respond with `req.send_json(...)`, `req.send_html(...)`, `req.stream_events(...)` or `req.not_found()`. Build pages with `mcp_host.web.render_page(title, body, style=..., script=..., plugin=self.name)` to get the shared stylesheet, nav bar and `window.MCPHost` (`esc`, `api`, `toast`) helpers. Use relative URLs in page JavaScript (`api/state`, not `/api/state`). POSTs from other origins are refused by the host; pass `origin_exempt=("/hook/",)` for token-authenticated paths. `host.get_web_url(name)` returns the UI URL, or `None` when no web server is running.
+
 ## Control Panel UI
 
 You can launch a graphical control panel alongside the MCP server (either stdio or HTTP mode) by providing the `--ui` command-line argument.
@@ -296,8 +309,8 @@ Why not `claude mcp serve`? That command only exposes Claude Code's raw tools (B
 How it works:
 
 1. `claude_code.run_task(prompt, cwd)` starts `claude -p --output-format stream-json` in `cwd`, on the login from running `claude` once.
-2. The run gets a `--settings` file with a `PreToolUse` **HTTP hook** pointing at `http://127.0.0.1:8788/hook/pre_tool_use/<task>`. Each run uses its own token, and the hook has `onFailure: "block"`, so tool calls are blocked if the panel is down.
-3. The hook checks your saved rules and the current mode. If nothing decides the call, it waits for you in the panel at **http://127.0.0.1:8788**, for up to 5 minutes by default. After that the call is denied.
+2. The run gets a `--settings` file with a `PreToolUse` **HTTP hook** pointing at `http://127.0.0.1:8000/plugins/claude_code/hook/pre_tool_use/<task>`. Each run uses its own token, and the hook has `onFailure: "block"`, so tool calls are blocked if the panel is down.
+3. The hook checks your saved rules and the current mode. If nothing decides the call, it waits for you in the panel at **http://127.0.0.1:8000/plugins/claude_code/**, for up to 5 minutes by default. After that the call is denied.
 4. The client polls `claude_code.get_task(task_id)` until the status is `done`. Each call blocks for at most 25 s, because the stdio bridge gives up on a request after 30 s.
 
 The panel offers these choices:
@@ -313,12 +326,14 @@ MCP clients get no tool to approve calls or change rules, so the agent that dele
 
 Tools: `run_task`, `get_task`, `list_tasks`, `cancel_task`, `get_approval_ui_url`.
 
+The approval panel and hook endpoint are served by the host web server, so `claude_code` needs it: use `serve-http` (web is on by default) or `serve --web`. Without a web server `run_task` raises an error.
+
 Setup:
 
 ```powershell
 npm install -g @anthropic-ai/claude-code
 claude            # sign in once with your Claude account, then exit
-uv run -m mcp_host --ui serve-http   # host + approval panel on http://127.0.0.1:8788
+uv run -m mcp_host --ui serve-http   # host + approval panel on http://127.0.0.1:8000/plugins/claude_code/
 ```
 
 Antigravity then connects through the existing bridge (see *Antigravity (IDE) config* above). You don't need a separate `claude mcp serve` entry. Add a workspace rule such as `.agents/rules/claude.md`:
@@ -327,14 +342,13 @@ Antigravity then connects through the existing bridge (see *Antigravity (IDE) co
 Delegate complex refactors and reverse-engineering analysis to Claude:
 call mcp-host `claude_code.run_task` with an absolute `cwd` and a complete prompt,
 then call `claude_code.get_task` with the returned task_id until status is "done".
-If it is waiting on approvals, tell the user to check http://127.0.0.1:8788.
+If it is waiting on approvals, tell the user to check http://127.0.0.1:8000/plugins/claude_code/.
 ```
 
 Settings (environment variables):
 
 | Variable | Default | Meaning |
 | - | - | - |
-| `CLAUDE_APPROVAL_PORT` / `CLAUDE_APPROVAL_HOST` | `8788` / `127.0.0.1` | Where the panel and hook endpoint listen |
 | `CLAUDE_APPROVAL_TIMEOUT` | `300` | Seconds a call waits for you before it is denied |
 | `CLAUDE_APPROVAL_RULES` | `.settings/claude_approval_rules.json` | Rules file |
 | `CLAUDE_CODE_CMD` | `claude` on PATH | Path or JSON list for the Claude CLI |
