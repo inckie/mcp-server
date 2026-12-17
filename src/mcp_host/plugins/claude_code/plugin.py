@@ -8,7 +8,7 @@ from mcp_host.host import MCPHost
 from mcp_host.plugin_api import Plugin
 from mcp_host.plugins.claude_code.approvals import ApprovalBroker
 from mcp_host.plugins.claude_code.runner import ClaudeRunner, ClaudeTask, resolve_claude_command
-from mcp_host.plugins.claude_code.web_server import DEFAULT_HOST, DEFAULT_PORT, ApprovalWebServer
+from mcp_host.plugins.claude_code.web_server import ApprovalWeb
 
 _MAX_WAIT_SEC = 25.0  # mcp_http_bridge.py gives up on a request after 30 s
 
@@ -28,8 +28,6 @@ class ClaudeCodePlugin(Plugin):
     def __init__(
         self,
         rules_path: str | Path | None = None,
-        web_host: str = DEFAULT_HOST,
-        web_port: int = DEFAULT_PORT,
         approval_timeout: float | None = None,
         command_resolver: Callable[[], list[str]] = resolve_claude_command,
     ) -> None:
@@ -40,19 +38,17 @@ class ClaudeCodePlugin(Plugin):
             timeout = float(os.environ.get("CLAUDE_APPROVAL_TIMEOUT", "300") or 300)
         self.broker = ApprovalBroker(self._rules_path, approval_timeout=timeout)
         self.runner = ClaudeRunner(
-            hook_url_for=lambda task_id: self.web.hook_url(task_id),
+            hook_url_for=self._hook_url,
             on_task_finished=self._task_finished,
             command_resolver=command_resolver,
         )
-        self.web = ApprovalWebServer(
+        self.web = ApprovalWeb(
             broker=self.broker,
             state_extras=lambda: {"tasks": self.runner.list()},
             authorize_hook=lambda task_id, token: self.runner.task_for_token(task_id, token) is not None,
             cancel_task=self._cancel,
-            host=web_host,
-            port=web_port,
         )
-        self._web_error = ""
+        self._host: MCPHost | None = None
 
     def _task_finished(self, task: ClaudeTask) -> None:
         self.broker.cancel_task_requests(task.id)
@@ -62,21 +58,21 @@ class ClaudeCodePlugin(Plugin):
         self.broker.cancel_task_requests(task_id)
         return self.runner.cancel(task_id)
 
-    def _ensure_web(self) -> str:
-        try:
-            return self.web.start()
-        except OSError as exc:
-            self._web_error = f"Approval UI could not start on {self.web.url}: {exc}"
-            raise RuntimeError(self._web_error) from exc
+    @property
+    def web_url(self) -> str:
+        """URL of the approval UI served by the host, or "" when no web server is running."""
+        return (self._host.get_web_url(self.name) if self._host is not None else None) or ""
+
+    def _hook_url(self, task_id: str) -> str:
+        return f"{self.web_url}hook/pre_tool_use/{task_id}"
 
     def close(self) -> None:
         self.runner.stop_all()
-        self.web.stop()
 
     def _task_view(self, task: ClaudeTask) -> dict[str, Any]:
         view = task.summary()
         if task.status in ("starting", "running"):
-            view["approval_ui"] = self.web.url
+            view["approval_ui"] = self.web_url
             view["pending_approvals"] = [p for p in self.broker.list_pending() if p["task_id"] == task.id]
             view["hint"] = (
                 "Claude is still working. Call claude_code.get_task with this task_id to wait for the result. "
@@ -85,10 +81,8 @@ class ClaudeCodePlugin(Plugin):
         return view
 
     def register(self, host: MCPHost) -> None:
-        try:
-            self._ensure_web()
-        except RuntimeError:
-            pass  # reported by get_approval_ui_url / run_task
+        self._host = host
+        host.register_web_ui(self.name, self.web.handle, title="Claude Code", origin_exempt=("/hook/",))
 
         def run_task(
             prompt: str,
@@ -107,7 +101,10 @@ class ClaudeCodePlugin(Plugin):
             max_turns: Optional cap on agent turns (0 = no cap).
             wait_seconds: How long to block for the result (max 25). If Claude is not done, poll get_task.
             """
-            self._ensure_web()
+            if not self.web_url:
+                raise RuntimeError(
+                    "Claude Code approvals need the host web dashboard; start the host with serve-http (or serve --web)."
+                )
             task = self.runner.start(
                 prompt=prompt,
                 cwd=cwd,
@@ -141,10 +138,11 @@ class ClaudeCodePlugin(Plugin):
 
         def get_approval_ui_url() -> dict[str, Any]:
             """URL of the approval UI where a human approves or denies Claude's tool calls."""
+            url = self.web_url
             return {
-                "url": self.web.url,
-                "running": not self._web_error,
-                "error": self._web_error,
+                "url": url,
+                "running": bool(url),
+                "error": "" if url else "Web dashboard is not running (start with serve-http, or serve --web).",
                 "mode": self.broker.mode,
                 "pending": len(self.broker.list_pending()),
             }

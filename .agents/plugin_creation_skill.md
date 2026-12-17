@@ -222,3 +222,17 @@ A plugin change is complete when:
 - README includes tool names and argument examples,
 - at least one live or mocked MCP `tools/call` is verified.
 
+---
+
+## 12) Exposing a Web UI (optional)
+
+Plugins must not start their own HTTP servers. The host serves everything on one port and mounts plugin UIs at `/plugins/<name>/`.
+
+- In `register(host)`: `host.register_web_ui(self.name, handler, title="My Plugin")`. Keep `self._host = host`.
+- `handler(req: WebRequest)` routes on `req.method` and `req.path` (relative to the mount) and must respond: `req.send_html`, `req.send_json`, `req.stream_events` (SSE) or `req.not_found()`. `ValueError` becomes 400, `KeyError` 404.
+- Render pages with `render_page(title, body, style=..., script=..., plugin=self.name)` from `mcp_host.web`. It adds the shared `host.css` (palette, buttons, inputs, tables, `.pill`), the nav bar and `window.MCPHost` (`esc`, `api`, `toast`). Only add layout-specific CSS. `.host-page` is the full-height container under the nav.
+- Use RELATIVE URLs in the page JS (`api/state`), never `/api/...`.
+- POSTs from another origin are refused with 403 by the host. Token-authenticated endpoints that non-browser clients call can opt out with `origin_exempt=("/hook/",)`; authenticate them yourself.
+- `host.get_web_url(self.name)` gives the UI URL (with trailing slash) or `None` when no web server runs (stdio mode without `--web`); handle that case.
+- Tests: use the `web_host` fixture (`with web_host(host) as base:`) and request `{base}/plugins/<name>/...`.
+

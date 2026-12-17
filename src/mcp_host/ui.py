@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 import json
 import threading
+import webbrowser
 from mcp_host.host import MCPHost
 from mcp_host.tray import TrayIcon, make_icon_image
 
@@ -60,6 +61,9 @@ class MCPHostUI:
         
         self.rescan_button = ttk.Button(left_frame, text="Rescan Config", command=self.rescan_config)
         self.rescan_button.pack(anchor=tk.W, padx=5, pady=2)
+
+        self.web_button = ttk.Button(left_frame, text="Open Web Dashboard", command=self.open_web_dashboard, state=tk.DISABLED)
+        self.web_button.pack(anchor=tk.W, padx=5, pady=2)
         
         # Middle Pane (Tools List)
         middle_frame = ttk.LabelFrame(paned, text="Tools")
@@ -268,7 +272,13 @@ class MCPHostUI:
                 
         threading.Thread(target=attempt, daemon=True).start()
 
+    def open_web_dashboard(self) -> None:
+        url = self.host.web_base_url
+        if url:
+            webbrowser.open(url)
+
     def refresh_data(self) -> None:
+        self.web_button.config(state=tk.NORMAL if self.host.web_base_url else tk.DISABLED)
         # Remember selections
         p_sel = self.plugin_listbox.curselection()
         t_sel = self.tool_listbox.curselection()

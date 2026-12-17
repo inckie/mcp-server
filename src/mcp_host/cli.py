@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from mcp_host import __version__
@@ -48,7 +49,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     subparsers.add_parser("version", help="Show application version")
     subparsers.add_parser("plugins", help="List loaded plugins")
-    subparsers.add_parser("serve", help="Run MCP stdio server")
+    serve_parser = subparsers.add_parser("serve", help="Run MCP stdio server")
+    serve_parser.add_argument("--web", action="store_true", help="Also serve the web dashboard (no /mcp)")
+    serve_parser.add_argument("--web-host", default="127.0.0.1", help="Dashboard bind host (default: 127.0.0.1)")
+    serve_parser.add_argument("--web-port", type=int, default=8000, help="Dashboard bind port (default: 8000)")
     http_parser = subparsers.add_parser("serve-http", help="Run MCP HTTP server")
     http_parser.add_argument(
         "--host",
@@ -62,6 +66,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional Access-Control-Allow-Origin header value (disabled by default)",
     )
+
+    http_parser.add_argument("--no-web", action="store_true", help="Disable the web dashboard and plugin UIs")
 
     args = parser.parse_args(argv)
     if not args.command:
@@ -80,6 +86,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "serve":
+        if args.web:
+            from mcp_host.web import HostWebApp
+
+            web_server = HttpMCPServer(None, host=args.web_host, port=args.web_port, web_app=HostWebApp(host))
+            print(f"MCP Host dashboard: {web_server.start()}", file=sys.stderr)
         if args.ui:
             import threading
             from mcp_host.ui import run_ui
@@ -100,6 +111,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         if args.cors_origin is not None:
             http_kwargs["cors_origin"] = args.cors_origin
+        if not args.no_web:
+            from mcp_host.web import HostWebApp
+
+            http_kwargs["web_app"] = HostWebApp(host)
+            shown = "127.0.0.1" if args.host in ("", "0.0.0.0") else args.host
+            print(f"MCP Host dashboard: http://{shown}:{args.port}/", file=sys.stderr)
         http_server = HttpMCPServer(mcp_server, **http_kwargs)
         if args.ui:
             import threading

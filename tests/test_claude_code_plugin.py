@@ -45,18 +45,20 @@ def _post(url: str, body: dict, headers: dict | None = None) -> tuple[int, dict]
 
 
 @pytest.fixture
-def plugin(tmp_path: Path):
+def plugin(tmp_path: Path, web_host):
     fake = tmp_path / "fake_claude.py"
     fake.write_text(FAKE_CLAUDE, encoding="utf-8")
     p = ClaudeCodePlugin(
         rules_path=tmp_path / "rules.json",
-        web_port=0,
         approval_timeout=10,
         command_resolver=lambda: [sys.executable, str(fake)],
     )
     host = MCPHost(version="0.1.0", settings_path=None)
     host.register_plugin(p)
-    yield host, p
+    with web_host(host) as server_url:
+        p.base = f"{server_url}/plugins/claude_code"  # type: ignore[attr-defined]
+        p.server_url = server_url  # type: ignore[attr-defined]
+        yield host, p
     p.close()
 
 
@@ -166,7 +168,7 @@ def test_run_task_waits_for_human_approval(plugin, tmp_path: Path) -> None:
     pending = _wait_pending(p)
     assert pending[0]["tool_name"] == "Bash" and pending[0]["subject"] == "git status"
 
-    status, _ = _post(f"{p.web.url}/api/decide", {"id": pending[0]["id"], "decision": "allow", "remember": "always"})
+    status, _ = _post(f"{p.base}/api/decide", {"id": pending[0]["id"], "decision": "allow", "remember": "always"})
     assert status == 200
 
     done = host.invoke("claude_code", "get_task", task_id=started["task_id"], wait_seconds=10)
@@ -194,7 +196,7 @@ def test_hook_rejects_unknown_token(plugin, tmp_path: Path) -> None:
     started = host.invoke("claude_code", "run_task", prompt="ls", cwd=str(tmp_path), wait_seconds=0)
     _wait_pending(p)
     status, _ = _post(
-        p.web.hook_url(started["task_id"]),
+        f"{p.base}/hook/pre_tool_use/{started['task_id']}",
         {"tool_name": "Bash", "tool_input": {"command": "whoami"}},
         headers={"X-Approval-Token": "wrong"},
     )
@@ -202,19 +204,46 @@ def test_hook_rejects_unknown_token(plugin, tmp_path: Path) -> None:
     host.invoke("claude_code", "cancel_task", task_id=started["task_id"])
 
 
+def test_hook_path_is_exempt_from_origin_check(plugin, tmp_path: Path) -> None:
+    host, p = plugin
+    started = host.invoke("claude_code", "run_task", prompt="ls", cwd=str(tmp_path), wait_seconds=0)
+    _wait_pending(p)
+    status, body = _post(
+        f"{p.base}/hook/pre_tool_use/{started['task_id']}",
+        {"tool_name": "Bash", "tool_input": {"command": "whoami"}},
+        headers={"Origin": "https://evil.example", "X-Approval-Token": "wrong"},
+    )
+    # Reaches the token check (bad token), not the cross-origin refusal.
+    assert status == 403 and "token" in body["error"]
+    host.invoke("claude_code", "cancel_task", task_id=started["task_id"])
+
+
+def test_run_task_requires_web_server(tmp_path: Path) -> None:
+    p = ClaudeCodePlugin(rules_path=tmp_path / "rules.json", approval_timeout=10)
+    host = MCPHost(version="0.1.0", settings_path=None)
+    host.register_plugin(p)
+    try:
+        info = host.invoke("claude_code", "get_approval_ui_url")
+        assert info["running"] is False and info["url"] == ""
+        with pytest.raises(RuntimeError, match="web dashboard"):
+            host.invoke("claude_code", "run_task", prompt="ls", cwd=str(tmp_path))
+    finally:
+        p.close()
+
+
 def test_cross_origin_post_refused(plugin) -> None:
     _, p = plugin
-    status, _ = _post(f"{p.web.url}/api/mode", {"mode": "allow_all"}, headers={"Origin": "https://evil.example"})
+    status, _ = _post(f"{p.base}/api/mode", {"mode": "allow_all"}, headers={"Origin": "https://evil.example"})
     assert status == 403
     assert p.broker.mode == "ask"
-    status, _ = _post(f"{p.web.url}/api/mode", {"mode": "allow_reads"}, headers={"Origin": p.web.url})
+    status, _ = _post(f"{p.base}/api/mode", {"mode": "allow_reads"}, headers={"Origin": p.server_url})
     assert status == 200 and p.broker.mode == "allow_reads"
 
 
 def test_ui_page_and_state(plugin) -> None:
     _, p = plugin
-    with urlopen(p.web.url + "/", timeout=5) as resp:
-        assert b"Claude tool approvals" in resp.read()
-    with urlopen(p.web.url + "/api/state", timeout=5) as resp:
+    with urlopen(p.base + "/", timeout=5) as resp:
+        assert b"Waiting for you" in resp.read()
+    with urlopen(p.base + "/api/state", timeout=5) as resp:
         state = json.loads(resp.read())
     assert state["mode"] == "ask" and state["pending"] == [] and "tasks" in state
