@@ -12,6 +12,11 @@ _FRIENDLY_FORMAT = "%A, %B %d, %Y %H:%M:%S"
 class DateTimePlugin(Plugin):
     name = "datetime"
     description = "Date and time utilities: current time, date arithmetic, and difference calculations."
+    skill_summary = "Get the current date and time and compute differences between dates."
+    skill = """\
+- Never guess the current date or time: call `now` (pass `timezone_offset_hours` for a local zone, e.g. 2 for UTC+2).
+- Use `diff` for date arithmetic (days or hours between two timestamps) instead of computing by hand.
+- Timestamps are ISO 8601 (`2026-01-31T14:00:00`)."""
 
     def register(self, host: MCPHost) -> None:
         host.register_capability(self.name, "now", self.now)

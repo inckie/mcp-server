@@ -10,7 +10,9 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Iterator
 
 from mcp_host.host import MCPHost
+from mcp_host import skills as skill_lib
 from mcp_host.plugins.agents import builtin_tools
+from mcp_host.plugins.agents import skills as agent_skills
 from mcp_host.schema_utils import schema_from_handler
 
 if TYPE_CHECKING:
@@ -38,6 +40,14 @@ class HostToolbox:
     def __init__(self, host: MCPHost, exclude_plugins: tuple[str, ...] = ("agents",)) -> None:
         self._host = host
         self._exclude = exclude_plugins
+
+    @property
+    def host(self) -> MCPHost:
+        return self._host
+
+    @property
+    def exclude(self) -> tuple[str, ...]:
+        return self._exclude
 
     def catalog(self) -> list[dict[str, str]]:
         """[{name: "plugin.capability", mcp_name, plugin, capability, description}] for enabled tools."""
@@ -144,6 +154,9 @@ class AgentMCPEndpoint:
                 if q in self._streams.get(agent_id, []):
                     self._streams[agent_id].remove(q)
 
+    def skills_for(self, agent_id: str) -> list[dict[str, str]]:
+        return agent_skills.agent_skills(self.toolbox, self._manager.access_of(agent_id))
+
     # ---- HTTP -----------------------------------------------------------------
     def handle(self, req: "WebRequest", agent_id: str) -> None:
         auth = req.headers.get("Authorization", "")
@@ -182,14 +195,32 @@ class AgentMCPEndpoint:
 
     def _dispatch(self, agent_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "initialize":
-            return {
+            result: dict[str, Any] = {
                 "protocolVersion": params.get("protocolVersion") or _MCP_PROTOCOL_VERSION,
-                "capabilities": {"tools": {"listChanged": True}},
+                "capabilities": {"tools": {"listChanged": True}, "prompts": {}, "resources": {}},
                 "serverInfo": {"name": "mcp-host-agent-toolbox", "version": "1"},
             }
+            instructions = agent_skills.endpoint_instructions(self.skills_for(agent_id))
+            if instructions:
+                result["instructions"] = instructions
+            return result
         if method == "ping":
             return {}
         policy = self._manager.access_of(agent_id)
+        if method == "prompts/list":
+            return skill_lib.prompts_list(self.skills_for(agent_id))
+        if method == "prompts/get":
+            prompt = skill_lib.prompt_get(self.skills_for(agent_id), params.get("name"))
+            if prompt is None:
+                raise _RpcError(-32602, f"Unknown prompt: {params.get('name')}")
+            return prompt
+        if method == "resources/list":
+            return skill_lib.resources_list(self.skills_for(agent_id))
+        if method == "resources/read":
+            resource = skill_lib.resource_read(self.skills_for(agent_id), params.get("uri"))
+            if resource is None:
+                raise _RpcError(-32002, f"Resource not found: {params.get('uri')}")
+            return resource
         if method == "tools/list":
             return {"tools": builtin_tools.listed(policy) + [self.toolbox.definition(e) for e in self.toolbox.granted(policy)]}
         if method == "tools/call":

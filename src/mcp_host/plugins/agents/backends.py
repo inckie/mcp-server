@@ -93,6 +93,10 @@ class Backend:
         """Write the per-agent hook configuration under state_dir."""
         state_dir.mkdir(parents=True, exist_ok=True)
 
+    def write_skills(self, state_dir: Path, skills: list[dict[str, str]]) -> None:
+        """Make skills (dicts with plugin, summary, skill) known to the agent. Default: nothing to do
+        (Claude Code reads the MCP server's instructions)."""
+
     def probe_command(self, tmp_dir: Path) -> list[str]:
         """Command for a throwaway session that only reads the agent's config options."""
         return self.base_command()
@@ -205,6 +209,22 @@ class AntigravityBackend(Backend):
         config = state_dir / "gemini" / "config"
         config.mkdir(parents=True, exist_ok=True)
         (config / "hooks.json").write_text(json.dumps(hooks, indent=2), encoding="utf-8")
+
+    def write_skills(self, state_dir: Path, skills: list[dict[str, str]]) -> None:
+        """agy loads `<gemini-dir>/config/skills/<name>/SKILL.md` at session start and ignores MCP
+        instructions, so ours are written as mcp-host-* skills; stale ones are removed."""
+        from mcp_host.plugins.agents import skills as agent_skills
+
+        root = state_dir / "gemini" / "config" / "skills"
+        root.mkdir(parents=True, exist_ok=True)
+        wanted = {agent_skills.skill_slug(s["plugin"]): s for s in skills}
+        for old in root.glob("mcp-host-*"):
+            if old.name not in wanted and old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+        for slug, skill in wanted.items():
+            folder = root / slug
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text(agent_skills.skill_md(skill), encoding="utf-8")
 
     def parse_hook(self, body: dict[str, Any]) -> HookCall:
         call = body.get("toolCall") or {}

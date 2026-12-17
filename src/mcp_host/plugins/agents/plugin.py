@@ -29,6 +29,23 @@ class AgentsPlugin(Plugin):
         "Approvals and access changes happen in the web UI, never through these tools."
     )
 
+    skill_summary = "Create and orchestrate Claude Code / Antigravity agents, chat channels and notifications."
+    skill = """\
+You orchestrate agents; a human approves their tool calls in the web UI, never through these tools.
+
+**Run an agent.** `create_agent(backend, name, cwd, tools=[...], dirs=[...], prompt=...)` (see `list_backends`; models and thinking levels from `list_backend_options`). Then `send_message(agent_id, text)` waits up to ~20 s for the turn to end and returns the reply; if it is still working, do not resend: loop `wait_for_events(since=cursor)`.
+
+**Event loop.** The first `wait_for_events(since=0)` only returns a cursor `next`. Pass `next` as `since` in every following call; it returns `turn_finished`, `approval`, `notification`, `agent_error` and `channel_message` events (filter with `types` / `agent_ids`). Use `get_agent(agent_id)` for status and recent transcript, `cancel_turn` to interrupt, `stop_agent` / `start_agent` / `delete_agent` for lifecycle.
+
+**Approvals.** An agent whose status is `waiting_approval` is blocked on a human. You cannot approve for it. Call `get_ui_url` and tell the user to open it; keep doing other work or wait for the `approval` event to clear.
+
+**Access.** `set_agent_access(agent_id, tools=["datetime.*"], dirs=[{"path": ..., "mode": "read"|"rw"}], approval_mode=...)` replaces the granted host tools and folders, effective immediately. Grant the least that works. `builtin` toggles the agent's chat/notify tools; `self_join` lets it join channels itself.
+
+**Teams.** `chat_create_channel`, then `add_agent_to_channel(agent_id, channel, notify="mentions")`. Agents see channel messages as `[#channel] sender: text` and answer with their own `chat_post`. Post as yourself with `chat_post(channel, sender, text)` and `@name` the agent to wake it; `chat_wait` / `chat_read` follow the conversation.
+
+**Notifications.** Agents call `notify_creator` for questions, blockers and results. Read them with `list_notifications` (or the `notification` events) and `mark_notifications_read`. Answer a `question` by `send_message` to that agent.
+"""
+
     def __init__(
         self,
         rules_path: str | Path | None = None,

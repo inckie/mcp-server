@@ -289,6 +289,24 @@ The plugin's `register(host)` method can attach capabilities to the host via:
 
 - `host.register_capability(plugin_name, capability_name, handler)`
 
+### Skills
+
+A plugin can ship a **skill**: short markdown guidance on when to use its tools, how they fit together and gotchas, so agents that see the tools know what to do. Declare it as class attributes:
+
+```python
+class MyPlugin(Plugin):
+    name = "my"
+    description = "..."
+    skill_summary = "One line: what the skill covers."   # default: the description
+    skill = """- Call `my.search` before `my.open`.\n- ..."""   # markdown body
+```
+
+Where it shows up:
+
+- **External MCP clients of the host** (stdio and HTTP): the `initialize` result's `instructions` holds a header plus one `## <plugin>` section per enabled plugin with a skill (past ~12k characters the rest is only listed). The same skills are MCP prompts (`skill_<plugin>`) and resources (`skill://<plugin>`, `text/markdown`). `host_control.get_skill(plugin)` returns one skill, or an index of all when called without arguments.
+- **Agents launched by the `agents` plugin**: each agent's own MCP server returns instructions made of the built-in agent skill (chat channels, `notify_creator`, limits; only when the agent has built-in tools) plus the skills of host plugins it was granted at least one tool of. Claude Code reads the instructions; for Antigravity (which ignores them) the same text is written as `<agent state>/gemini/config/skills/mcp-host-<plugin>/SKILL.md`. Changes of an agent's access rewrite those files; they apply from its next session.
+- **External MCP servers** configured in `mcp_servers.json`: their own `initialize` instructions are captured and exposed as that plugin's skill.
+
 ## Tests
 
 ```powershell

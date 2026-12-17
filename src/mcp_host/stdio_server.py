@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 from mcp_host.host import MCPHost
+from mcp_host import skills as skill_lib
 from mcp_host.schema_utils import schema_from_handler
 
 
@@ -82,24 +83,48 @@ class StdioMCPServer:
 
     def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "initialize":
-            return {
+            result: dict[str, Any] = {
                 "protocolVersion": _MCP_PROTOCOL_VERSION,
                 "capabilities": {
                     "tools": {
                         "listChanged": True,
-                    }
+                    },
+                    "prompts": {},
+                    "resources": {},
                 },
                 "serverInfo": {
                     "name": self._server_name,
                     "version": self._host.version,
                 },
             }
+            instructions = self._instructions()
+            if instructions:
+                result["instructions"] = instructions
+            return result
 
         if method == "notifications/initialized":
             return {}
 
         if method == "ping":
             return {}
+
+        if method == "prompts/list":
+            return skill_lib.prompts_list(self._host.list_plugin_skills())
+
+        if method == "prompts/get":
+            prompt = skill_lib.prompt_get(self._host.list_plugin_skills(), params.get("name"))
+            if prompt is None:
+                raise JsonRpcError(-32602, f"Unknown prompt: {params.get('name')}")
+            return prompt
+
+        if method == "resources/list":
+            return skill_lib.resources_list(self._host.list_plugin_skills())
+
+        if method == "resources/read":
+            resource = skill_lib.resource_read(self._host.list_plugin_skills(), params.get("uri"))
+            if resource is None:
+                raise JsonRpcError(-32002, f"Resource not found: {params.get('uri')}")
+            return resource
 
         if method == "tools/list":
             tools: list[dict[str, Any]] = []
@@ -146,6 +171,15 @@ class StdioMCPServer:
             return {"content": [{"type": "text", "text": self._to_text(result)}]}
 
         raise JsonRpcError(-32601, f"Method not found: {method}")
+
+    def _instructions(self) -> str:
+        header = (
+            "Tool names are <plugin>.<capability>. Each section below is guidance from one plugin on when "
+            "to use its tools and how they fit together."
+        )
+        return skill_lib.build_instructions(
+            header, self._host.list_plugin_skills(), "call host_control.get_skill('{plugin}')"
+        )
 
     def _to_text(self, result: Any) -> str:
         if isinstance(result, str):

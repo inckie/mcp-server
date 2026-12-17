@@ -446,9 +446,10 @@ class McpHttpClient:
 
 
 class ExternalMcpPlugin(Plugin):
-    def __init__(self, name: str, client: Any, tools: list[dict[str, Any]]) -> None:
+    def __init__(self, name: str, client: Any, tools: list[dict[str, Any]], instructions: str = "") -> None:
         self.name = name
         self.description = f"External MCP Server: {name}"
+        self.skill = instructions.strip() if isinstance(instructions, str) else ""  # the server's own usage guidance
         self.client = client
         self.tools = tools
         self._host: MCPHost | None = None
@@ -522,7 +523,7 @@ def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bo
             return False
 
         client.start()
-        client.call(
+        init_result = client.call(
             "initialize",
             {
                 "protocolVersion": "2024-11-05",
@@ -530,12 +531,13 @@ def retry_connect_server(host: MCPHost, name: str, config: dict[str, Any]) -> bo
                 "clientInfo": {"name": "mcp-host-client", "version": "0.1.0"},
             },
         )
+        instructions = init_result.get("instructions", "") if isinstance(init_result, dict) else ""
         client.send_notification("notifications/initialized")
         
         tools_res = client.call("tools/list")
         tools = tools_res.get("tools", [])
         
-        plugin = ExternalMcpPlugin(name, client, tools)
+        plugin = ExternalMcpPlugin(name, client, tools, instructions)
         host.register_plugin(plugin)
         host.remove_broken_plugin(name)
         return True

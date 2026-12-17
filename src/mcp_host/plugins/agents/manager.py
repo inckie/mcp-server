@@ -578,6 +578,7 @@ class AgentManager:
             state_dir = self._state_root / agent.id
             hook_url, mcp_url = f"{base}hook/{agent.id}", f"{base}mcp/{agent.id}"
             backend.prepare(state_dir, hook_url, run.token)
+            self._sync_skills(agent)
             extra_dirs = [d.path for d in agent.access.dirs if os.path.isdir(d.path)]
             env = dict(os.environ)
             env.update(backend.env(run.token))
@@ -864,9 +865,27 @@ class AgentManager:
             changed = before != (agent.access.tools, agent.access.builtin, agent.access.self_join)
             self._touch(agent)
         self._save()
+        if changed:
+            self._sync_skills(agent)  # picked up by the agent's next session
         if changed and self.on_tools_changed:
             self.on_tools_changed(agent_id)
         return agent
+
+    def _sync_skills(self, agent: Agent) -> None:
+        """Hand the agent's backend the skills that match its current access (see Backend.write_skills)."""
+        from mcp_host.plugins.agents import skills as agent_skills
+
+        backend = self.backends.get(agent.backend)
+        if backend is None:
+            return
+        try:
+            if self.toolbox is not None:
+                skills = agent_skills.agent_skills(self.toolbox, agent.access)
+            else:
+                skills = [agent_skills.builtin_skill()] if agent.access.builtin else []
+            backend.write_skills(self._state_root / agent.id, skills)
+        except Exception:  # noqa: BLE001 - skills are guidance; never block a launch or an access change
+            pass
 
     # ---- gate 1: decisions --------------------------------------------------------------------
     def _host_tool_name(self, tool_name: str) -> str | None:

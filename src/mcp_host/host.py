@@ -207,6 +207,28 @@ class MCPHost:
                 raise ValueError(f"Plugin '{plugin_name}' is not registered.")
             return plugin.description
 
+    def get_plugin_skill(self, plugin_name: str) -> str:
+        """The plugin's skill (markdown guidance for agents); "" when it has none."""
+        with self._lock:
+            plugin = self._plugins.get(plugin_name)
+            if plugin is None:
+                raise ValueError(f"Plugin '{plugin_name}' is not registered.")
+            return (getattr(plugin, "skill", "") or "").strip()
+
+    def list_plugin_skills(self) -> list[dict[str, str]]:
+        """[{plugin, summary, skill}] for enabled plugins that have a skill."""
+        with self._lock:
+            result = []
+            for name, plugin in self._plugins.items():
+                if name in self._disabled_plugins:
+                    continue
+                skill = (getattr(plugin, "skill", "") or "").strip()
+                if not skill:
+                    continue
+                summary = (getattr(plugin, "skill_summary", "") or getattr(plugin, "description", "") or name).strip()
+                result.append({"plugin": name, "summary": " ".join(summary.split()), "skill": skill})
+            return result
+
     def get_capability_handler(self, plugin_name: str, capability_name: str) -> Callable[..., Any]:
         with self._lock:
             plugin_caps = self._capabilities.get(plugin_name)

@@ -209,3 +209,24 @@ Event types: `agent`, `transcript`, `approval`, `approval_resolved`, `agent_dele
   `POST api/channels/<name>/read {last_id}` (creator's read marker, drives `unread`).
 * `GET api/notifications?unread_only=0&limit=100`; `POST api/notifications/read {ids: []}` (empty = all).
 * Create agent body accepts `channels: [{name, notify}]` and `access.builtin`, `access.self_join`.
+
+## Skills (guidance for agents)
+
+Plugins can declare a `skill` (markdown) and `skill_summary` (see README, "Skills"). The agents plugin
+uses them in three places:
+
+* `agents/skills.py` holds the **built-in agent skill** (channels, `notify_creator`, limits) and builds
+  an agent's skill list: the built-in one when `access.builtin`, plus the skill of every host plugin of
+  which the agent has at least one granted tool (the agents plugin itself is never offered).
+* The per-agent MCP endpoint returns that list as `initialize.instructions` (header: host tools are named
+  `<plugin>_<capability>`, built-ins plain), and as prompts `skill_<plugin>` and resources `skill://<plugin>`.
+  Instructions are fixed per MCP session, so an access change shows in the next session; prompts/resources
+  are computed per request. Claude Code reads the instructions.
+* Antigravity ignores MCP instructions but loads `<gemini-dir>/config/skills/<name>/SKILL.md`
+  (frontmatter `name`, `description`; progressive disclosure). `Backend.write_skills` writes
+  `mcp-host-<slug>/SKILL.md` for each skill at launch and again when `set_access` changes tools or
+  `builtin`, removing stale `mcp-host-*` folders. agy reads them at session start, so a change applies
+  from the agent's next session (stop/start it).
+
+The plugin's own skill (for an orchestrating MCP client) is the `agents` section of the host's
+instructions and of `host_control.get_skill`.

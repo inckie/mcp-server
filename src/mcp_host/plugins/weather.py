@@ -122,6 +122,11 @@ class OpenMeteoService:
 class WeatherPlugin(Plugin):
     name = "weather"
     description = "Simple weather forecasts using Open-Meteo."
+    skill_summary = "Current weather and hourly forecasts for coordinates."
+    skill = """\
+- The tools take coordinates, not place names: look up latitude/longitude yourself first (latitude -90..90, longitude -180..180).
+- `get_current_weather` for right now; `get_hourly_forecast` for the next `hours` hours (1..240, default 24).
+- `timezone` defaults to "auto" (the location's own zone); times in the result are in that zone."""
 
     def __init__(self, service: OpenMeteoService | None = None) -> None:
         self._service = service or OpenMeteoService()

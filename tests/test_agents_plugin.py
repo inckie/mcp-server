@@ -157,6 +157,8 @@ for line in sys.stdin:
 class DemoPlugin(Plugin):
     name = "demo"
     description = "demo tools"
+    skill_summary = "Demo tools for tests."
+    skill = "Use demo_echo to echo."
 
     def register(self, host: MCPHost) -> None:
         def echo(text: str) -> str:
@@ -545,6 +547,54 @@ def test_grant_changes_apply_immediately_and_notify(env) -> None:
         seen += resp.readline()
     assert host_names(mcp(env, agent, "tools/list")[1]["result"]["tools"]) == set()
     conn.close()
+
+
+# ---- skills -----------------------------------------------------------------------------------------
+
+def test_endpoint_instructions_follow_grants_and_builtin_flag(env) -> None:
+    agent = make(env, tools=["demo.echo"])
+    result = mcp(env, agent, "initialize", {})[1]["result"]
+    text = result["instructions"]
+    assert "`<plugin>_<capability>`" in text and "## agents\n" in text and "## demo\nUse demo_echo" in text
+    assert result["capabilities"]["prompts"] == {} and result["capabilities"]["resources"] == {}
+
+    no_tools = make(env, name="plain")
+    text = mcp(env, no_tools, "initialize", {})[1]["result"]["instructions"]
+    assert "## agents\n" in text and "## demo" not in text
+
+    env.m.set_access(no_tools.id, builtin=False)
+    assert "instructions" not in mcp(env, no_tools, "initialize", {})[1]["result"]
+    env.m.set_access(agent.id, tools=["demo.echo"], builtin=False)
+    text = mcp(env, agent, "initialize", {})[1]["result"]["instructions"]
+    assert "## demo" in text and "## agents" not in text
+
+
+def test_endpoint_prompts_and_resources(env) -> None:
+    agent = make(env, tools=["demo.*"])
+    names = [p["name"] for p in mcp(env, agent, "prompts/list")[1]["result"]["prompts"]]
+    assert names == ["skill_agents", "skill_demo"]
+    got = mcp(env, agent, "prompts/get", {"name": "skill_demo"})[1]["result"]
+    assert got["messages"][0]["role"] == "user" and got["messages"][0]["content"]["text"] == "Use demo_echo to echo."
+    assert "error" in mcp(env, agent, "prompts/get", {"name": "skill_nope"})[1]
+    uris = [r["uri"] for r in mcp(env, agent, "resources/list")[1]["result"]["resources"]]
+    assert uris == ["skill://agents", "skill://demo"]
+    read = mcp(env, agent, "resources/read", {"uri": "skill://demo"})[1]["result"]["contents"][0]
+    assert read["mimeType"] == "text/markdown" and read["text"] == "Use demo_echo to echo."
+    assert "error" in mcp(env, agent, "resources/read", {"uri": "skill://nope"})[1]
+
+
+def test_antigravity_skill_files_written_and_refreshed(env) -> None:
+    agent = make(env, "antigravity", tools=["demo.echo"])
+    root = env.tmp / "state" / agent.id / "gemini" / "config" / "skills"
+    assert sorted(p.name for p in root.iterdir()) == ["mcp-host-agents", "mcp-host-demo"]
+    md = (root / "mcp-host-demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert md.startswith('---\nname: mcp-host-demo\ndescription: "Demo tools for tests."\n---\n') and "Use demo_echo to echo." in md
+    assert "notify_creator" in (root / "mcp-host-agents" / "SKILL.md").read_text(encoding="utf-8")
+
+    env.m.set_access(agent.id, tools=[])  # next session sees the new set
+    assert sorted(p.name for p in root.iterdir()) == ["mcp-host-agents"]
+    env.m.set_access(agent.id, builtin=False)
+    assert list(root.iterdir()) == []
 
 
 # ---- agy hook script ---------------------------------------------------------------------------------------
