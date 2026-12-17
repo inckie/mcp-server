@@ -14,12 +14,6 @@ def _wait_pending(b: ApprovalBroker, n: int = 1) -> list[dict]:
     return b.list_pending()
 
 
-def test_claude_code_still_reexports_the_broker() -> None:
-    from mcp_host.plugins.claude_code import approvals as old
-
-    assert old.ApprovalBroker is ApprovalBroker and old.ALLOW == ALLOW
-
-
 def test_agent_scope_rules(tmp_path: Path) -> None:
     b = ApprovalBroker(tmp_path / "r.json")
     b.add_rule("Write", "*", ALLOW, task_id="agent1")

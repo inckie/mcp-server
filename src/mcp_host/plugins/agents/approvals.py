@@ -1,7 +1,6 @@
 """Approval broker: decides on coding-agent tool calls using saved rules or a human.
 
-Shared by the `agents` plugin (rules scoped to an agent id) and the one-shot `claude_code`
-plugin (rules scoped to a task id). Both ids live in `Rule.task_id` / `PendingRequest.task_id`.
+Rules can be scoped to one agent: its id lives in `Rule.task_id` / `PendingRequest.task_id`.
 """
 from __future__ import annotations
 

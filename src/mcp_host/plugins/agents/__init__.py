@@ -1,4 +1,4 @@
-"""Agents plugin. Imports are lazy so claude_code can re-export agents.approvals without a cycle."""
+"""Agents plugin. Imports are lazy so importing agents.approvals does not load the whole plugin."""
 from __future__ import annotations
 
 from typing import Any

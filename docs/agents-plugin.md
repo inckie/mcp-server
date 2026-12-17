@@ -4,8 +4,8 @@ Runs long-lived coding agents (Claude Code, Google Antigravity) under the MCP ho
 human (dashboard today, FluentOS / VR later) chat with them, see what each is doing, approve
 their tool calls, and decide per agent which host MCP tools and which folders it may use.
 
-It generalizes the one-shot `claude_code` plugin (`claude -p` per task). That plugin stays for
-now for compatibility; its approval broker moves here and it re-exports it.
+It replaces the earlier one-shot `claude_code` plugin (`claude -p` per task); its approval broker
+lives here now.
 
 ## Why ACP
 

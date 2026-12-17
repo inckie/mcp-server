@@ -10,6 +10,31 @@ from pathlib import Path
 from typing import Any
 
 TOKEN_ENV = "MCP_HOST_APPROVAL_TOKEN"
+HOOK_TIMEOUT_SEC = 600  # how long Claude Code waits on our HTTP hook
+
+
+def build_hook_settings(hook_url: str) -> dict[str, Any]:
+    """Claude Code settings (passed with --settings): every tool call goes to our hook endpoint first."""
+    return {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "http",
+                            "url": hook_url,
+                            "timeout": HOOK_TIMEOUT_SEC,
+                            "headers": {"X-Approval-Token": f"${TOKEN_ENV}"},
+                            "allowedEnvVars": [TOKEN_ENV],
+                            # If the host is down or times out, block the call.
+                            "onFailure": "block",
+                        }
+                    ],
+                }
+            ]
+        }
+    }
 MCP_SERVER_NAME = "host"  # short: agents prefix tool names with it (mcp__host__x, mcp_host_x)
 AGY_HOOK_SCRIPT = Path(__file__).with_name("agy_hook.py")
 
@@ -107,8 +132,6 @@ class ClaudeBackend(Backend):
         )
 
     def prepare(self, state_dir: Path, hook_url: str, token: str) -> None:
-        from mcp_host.plugins.claude_code.runner import build_hook_settings
-
         super().prepare(state_dir, hook_url, token)
         (state_dir / "settings.json").write_text(json.dumps(build_hook_settings(hook_url)), encoding="utf-8")
 
