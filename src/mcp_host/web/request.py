@@ -14,8 +14,8 @@ MAX_BODY_BYTES = 10 * 1024 * 1024
 class WebRequest:
     """One HTTP request routed to the dashboard or to a plugin.
 
-    `path` is relative to the mount point: a plugin mounted at /plugins/agent_chat
-    sees /plugins/agent_chat/api/channels as path "/api/channels". `mount` is the
+    `path` is relative to the mount point: a plugin mounted at /plugins/agents
+    sees /plugins/agents/api/channels as path "/api/channels". `mount` is the
     mount point itself ("" for the host's own routes), so a handler can build links.
     """
 

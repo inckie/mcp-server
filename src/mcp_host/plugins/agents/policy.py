@@ -40,23 +40,29 @@ class AccessPolicy:
     tools: list[str] = field(default_factory=list)  # "plugin.capability" or glob such as "plugin.*"
     dirs: list[DirGrant] = field(default_factory=list)
     approval_mode: str = "ask"
+    builtin: bool = True  # the per-agent built-in tools (chat_*, notify_creator)
+    self_join: bool = False  # may the agent join and leave channels by itself
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "tools": list(self.tools),
             "dirs": [d.to_dict() for d in self.dirs],
             "approval_mode": self.approval_mode,
+            "builtin": self.builtin,
+            "self_join": self.self_join,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "AccessPolicy":
         data = data or {}
         policy = cls()
-        policy.update(tools=data.get("tools"), dirs=data.get("dirs"), approval_mode=data.get("approval_mode"))
+        policy.update(tools=data.get("tools"), dirs=data.get("dirs"), approval_mode=data.get("approval_mode"),
+                      builtin=data.get("builtin"), self_join=data.get("self_join"))
         return policy
 
-    def update(self, tools: Any = None, dirs: Any = None, approval_mode: Any = None) -> None:
-        """Replace any of the three parts (None = leave alone). Validates before changing anything."""
+    def update(self, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
+               builtin: Any = None, self_join: Any = None) -> None:
+        """Replace any of the parts (None = leave alone). Validates before changing anything."""
         new_tools = None if tools is None else normalize_tools(tools)
         new_dirs = None if dirs is None else normalize_dirs(dirs)
         if approval_mode is not None and approval_mode not in MODES:
@@ -67,6 +73,10 @@ class AccessPolicy:
             self.dirs = new_dirs
         if approval_mode is not None:
             self.approval_mode = approval_mode
+        if builtin is not None:
+            self.builtin = bool(builtin)
+        if self_join is not None:
+            self.self_join = bool(self_join)
 
     def tool_granted(self, name: str) -> bool:
         """name is "plugin.capability"."""

@@ -252,6 +252,13 @@ def texts(agent, type_: str) -> list[str]:
     return [i["text"] for i in agent.transcript if i["type"] == type_]
 
 
+BUILTIN = {"chat_list_channels", "chat_read", "chat_post", "chat_wait", "notify_creator"}  # chat_join/leave need self_join
+
+
+def host_names(tools) -> set:
+    return {t["name"] for t in tools} - BUILTIN
+
+
 def mcp(env: Env, agent, method: str, params: dict | None = None, token: str | None = None):
     token = token or env.m._runs[agent.id].token
     return post(f"{env.base}/mcp/{agent.id}", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
@@ -480,7 +487,7 @@ def test_mcp_endpoint_lists_only_granted_tools(env) -> None:
     status, body = mcp(env, agent, "tools/list")
     assert status == 200
     tools = {t["name"]: t for t in body["result"]["tools"]}
-    assert set(tools) == {"demo_echo", "demo_sub_health"}
+    assert set(tools) == BUILTIN | {"demo_echo", "demo_sub_health"}
     assert tools["demo_echo"]["inputSchema"]["required"] == ["text"] and tools["demo_echo"]["description"] == "Echo the text back."
 
     _, ok = mcp(env, agent, "tools/call", {"name": "demo_echo", "arguments": {"text": "hi"}})
@@ -494,7 +501,7 @@ def test_mcp_endpoint_lists_only_granted_tools(env) -> None:
     # the agent process itself reaches it with the bearer token it was given in session/new
     env.m.send_message(agent.id, "mcp")
     idle(agent)
-    assert texts(agent, "agent") == ["demo_echo,demo_sub_health"]
+    assert texts(agent, "agent") == [",".join(sorted(BUILTIN | {"demo_echo", "demo_sub_health"}))]
 
 
 def test_mcp_endpoint_auth(env) -> None:
@@ -529,14 +536,14 @@ def test_grant_changes_apply_immediately_and_notify(env) -> None:
     seen = b""
     while b"list_changed" not in seen:
         seen += resp.readline()
-    names = [t["name"] for t in mcp(env, agent, "tools/list")[1]["result"]["tools"]]
-    assert names == ["demo_secret"]
+    names = host_names(mcp(env, agent, "tools/list")[1]["result"]["tools"])
+    assert names == {"demo_secret"}
     assert "not granted" in mcp(env, agent, "tools/call", {"name": "demo_echo", "arguments": {"text": "x"}})[1]["error"]["message"]
 
     env.host.disable_capability("demo", "secret")  # a host-side change also reaches the agent
     while seen.count(b"list_changed") < 2:
         seen += resp.readline()
-    assert mcp(env, agent, "tools/list")[1]["result"]["tools"] == []
+    assert host_names(mcp(env, agent, "tools/list")[1]["result"]["tools"]) == set()
     conn.close()
 
 
@@ -601,7 +608,8 @@ def test_configs_persist_and_reload_stopped(env) -> None:
                              options_path=env.tmp / "options.json")
     (again,) = reloaded.manager.summaries()
     assert again["id"] == agent.id and again["status"] == "stopped" and again["name"] == "bot"
-    assert again["access"] == {"tools": ["demo.echo"], "dirs": [{"path": str(env.other), "mode": "rw"}], "approval_mode": "allow_reads"}
+    assert again["access"] == {"tools": ["demo.echo"], "dirs": [{"path": str(env.other), "mode": "rw"}], "approval_mode": "allow_reads",
+                              "builtin": True, "self_join": False}
     reloaded.close()
 
 
@@ -695,6 +703,9 @@ def test_plugin_tools(env) -> None:
         "list_backends", "create_agent", "list_agents", "get_agent", "send_message", "cancel_turn",
         "stop_agent", "start_agent", "delete_agent", "set_agent_access", "set_agent_option", "list_backend_options",
         "get_ui_url",
+        "wait_for_events", "list_notifications", "mark_notifications_read", "chat_list_channels", "chat_create_channel",
+        "chat_read", "chat_post", "chat_wait", "chat_join", "chat_leave", "add_agent_to_channel",
+        "remove_agent_from_channel",
     }
     assert [b["id"] for b in host.invoke("agents", "list_backends")] == ["claude", "antigravity"]
     assert host.invoke("agents", "get_ui_url")["url"] == env.base + "/"

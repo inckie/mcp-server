@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -16,9 +17,15 @@ from typing import Any, Callable
 from mcp_host.plugins.agents.acp_client import ACPClient, ACPError
 from mcp_host.plugins.agents.approvals import ALLOW, DENY, ApprovalBroker
 from mcp_host.plugins.agents.backends import MCP_SERVER_NAME, TOKEN_ENV, Backend, probe_config_options, selectable_options
+from mcp_host.plugins.agents.builtin_tools import BUILTIN_NAMES
+from mcp_host.plugins.agents.channels import ChannelService
+from mcp_host.plugins.agents.notifications import NotificationStore
 from mcp_host.plugins.agents.policy import AccessPolicy, check_paths, extract_paths, guess_kind
 
 MAX_TRANSCRIPT = 500
+_INTERNAL_TOOLS = frozenset({"ToolSearch", "TodoWrite"})
+EVENT_LOG_SIZE = 2000
+MAX_POLL_EVENTS = 500
 _HOST_TOOL_PREFIXES = (f"mcp__{MCP_SERVER_NAME}__", f"mcp_{MCP_SERVER_NAME}_")
 _LIVE = ("idle", "working", "waiting_approval")
 _ALLOW_KINDS = ("allow_once", "allow_always")
@@ -47,6 +54,7 @@ class Agent:
     usage: dict[str, Any] | None = None
     pending_count: int = 0
     seq: int = 0  # last transcript item id handed out
+    attention: str = ""  # set by notify_creator(question|blocker); shown as the status line until the next turn
 
     @property
     def model(self) -> str:
@@ -107,6 +115,8 @@ class AgentManager:
         state_root: str | Path,
         config_path: str | Path | None = None,
         options_path: str | Path | None = None,
+        chat_db_path: str | Path | None = None,
+        notifications_path: str | Path | None = None,
     ) -> None:
         self.broker = broker
         self.backends = backends
@@ -128,10 +138,15 @@ class AgentManager:
         self._summaries: dict[str, dict[str, Any]] = {}
         self._pending_owner: dict[str, str] = {}
         self._subscribers: list[queue.Queue] = []
+        self._events: deque[dict[str, Any]] = deque(maxlen=EVENT_LOG_SIZE)  # the event log (ring buffer)
+        self._event_seq = 0
+        self._ev_cond = threading.Condition(self._lock)
         self._backend_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
         self._load()
         self._load_options()
         broker.add_listener(self._on_broker_event)
+        self.notifications = NotificationStore(notifications_path, on_new=self._on_notification_added)
+        self.channels = ChannelService(self, chat_db_path)
 
     # ---- persistence ------------------------------------------------------------
     def _load(self) -> None:
@@ -248,19 +263,63 @@ class AgentManager:
             return self._version
 
     def _emit(self, event: dict[str, Any]) -> None:
-        with self._lock:
+        """Publish an event: it gets the next `seq`, enters the ring buffer and goes to every subscriber."""
+        with self._ev_cond:
+            self._event_seq += 1
+            event["seq"] = self._event_seq
+            self._events.append(event)
             subs = list(self._subscribers)
+            self._ev_cond.notify_all()
         for q in subs:
             try:
                 q.put_nowait(event)
             except queue.Full:
                 pass
 
-    def subscribe(self) -> tuple[queue.Queue, list[dict[str, Any]]]:
-        """(queue of future events, events describing the present state)."""
+    @staticmethod
+    def event_agent_id(event: dict[str, Any]) -> str:
+        for key, sub in (("agent_id", None), ("agent", "id"), ("approval", "agent_id"), ("notification", "agent_id"),
+                         ("message", "agent_id")):
+            value = event.get(key) if sub is None else (event.get(key) or {}).get(sub)
+            if value:
+                return str(value)
+        return ""
+
+    def latest_seq(self) -> int:
+        with self._lock:
+            return self._event_seq
+
+    def poll_events(
+        self, since: int = 0, types: Any = None, agent_ids: Any = None, wait: float = 0.0, limit: int = MAX_POLL_EVENTS
+    ) -> dict[str, Any]:
+        """Events with seq > since (filtered by type and agent). Long-polls up to `wait` s when none match.
+
+        `next` is the cursor for the following call: everything up to it was looked at.
+        """
+        wanted_types, wanted_agents = set(types or []), set(agent_ids or [])
+        deadline = time.monotonic() + max(wait, 0.0)
+        with self._ev_cond:
+            while True:
+                matched = [e for e in self._events if e["seq"] > since
+                           and (not wanted_types or e["type"] in wanted_types)
+                           and (not wanted_agents or self.event_agent_id(e) in wanted_agents)]
+                remaining = deadline - time.monotonic()
+                if matched or remaining <= 0:
+                    break
+                self._ev_cond.wait(min(remaining, 1.0))
+            latest = self._event_seq
+        truncated = len(matched) > limit
+        matched = matched[:limit]
+        return {"events": copy.deepcopy(matched), "next": matched[-1]["seq"] if truncated else max(latest, since)}
+
+    def subscribe(self, since: int | None = None) -> tuple[queue.Queue, list[dict[str, Any]]]:
+        """(queue of future events, first events). Without `since` the first events describe the present
+        state; with it they are the logged events after that seq (replay), with nothing missed in between."""
         q: queue.Queue = queue.Queue(maxsize=2000)
         with self._lock:
             self._subscribers.append(q)
+            if since is not None:
+                return q, [e for e in self._events if e["seq"] > since]
             snapshot: list[dict[str, Any]] = [{"type": "agent", "agent": a.summary()} for a in self._agents.values()]
         snapshot += [{"type": "approval", "approval": p} for p in self.broker.list_pending()]
         return q, snapshot
@@ -291,6 +350,8 @@ class AgentManager:
     def _status_line(self, agent: Agent, run: _Run | None) -> str:
         if run is not None and run.pending:
             return f"Waiting for approval: {next(iter(run.pending.values()))}"
+        if agent.attention and agent.status in _LIVE:
+            return agent.attention
         if agent.status == "starting":
             return "Starting…"
         if agent.status == "stopped":
@@ -450,6 +511,10 @@ class AgentManager:
         prompt: str = "",
         start: bool = True,
         config: Any = None,
+        channels: Any = None,
+        access: Any = None,
+        builtin: Any = None,
+        self_join: Any = None,
     ) -> Agent:
         if backend not in self.backends:
             raise ValueError(f"Unknown backend '{backend}'. Available: {sorted(self.backends)}")
@@ -459,18 +524,28 @@ class AgentManager:
         chosen = {str(k): str(v) for k, v in (config or {}).items() if v not in (None, "")}
         if model and "model" not in chosen:
             chosen["model"] = str(model)
-        access = AccessPolicy()
-        access.update(tools=tools or [], dirs=dirs or [], approval_mode=approval_mode or "ask")
+        extra = access if isinstance(access, dict) else {}
+        policy = AccessPolicy()
+        policy.update(
+            tools=tools or extra.get("tools") or [], dirs=dirs or extra.get("dirs") or [],
+            approval_mode=approval_mode if approval_mode not in (None, "", "ask") else (extra.get("approval_mode") or "ask"),
+            builtin=builtin if builtin is not None else extra.get("builtin"),
+            self_join=self_join if self_join is not None else extra.get("self_join"),
+        )
+        specs = self.channels.parse_channel_specs(channels)
         if start:
             self._base_url()
         agent_id = uuid.uuid4().hex[:8]
-        agent = Agent(id=agent_id, name=(name or "").strip() or f"{backend}-{agent_id[:4]}", backend=backend,
-                      cwd=workdir, config=chosen, access=access)
+        agent_name = (name or "").strip() or f"{backend}-{agent_id[:4]}"
+        self.channels.check_name(agent_name)
+        agent = Agent(id=agent_id, name=agent_name, backend=backend, cwd=workdir, config=chosen, access=policy)
         if prompt.strip():
             agent.queue.append(prompt)
         with self._lock:
             self._agents[agent_id] = agent
         self._save()
+        for channel, notify in specs:
+            self.channels.add_agent(agent_id, channel, notify)
         self._touch(agent)
         if start:
             self.start(agent_id)
@@ -626,6 +701,9 @@ class AgentManager:
         if client:
             client.close(1.0)
         self._closed(agent.id)
+        first = (agent.error.splitlines() or [message])[0]
+        self._emit({"type": "agent_error", "agent_id": agent.id, "error": agent.error})
+        self._notify(agent, f"Agent failed: {first}"[:300], "blocker", {"error": agent.error})
 
     def _on_exit(self, agent: Agent, run: _Run, code: int | None) -> None:
         if not run.stopping:
@@ -644,6 +722,7 @@ class AgentManager:
                 run.turn_active = False
                 run.pending.clear()
             agent.queue.clear()
+            agent.attention = ""
             agent.status, agent.error = "stopped", ""
             self._touch(agent)
         self.broker.cancel_agent_requests(agent_id)
@@ -655,6 +734,7 @@ class AgentManager:
     def delete(self, agent_id: str) -> None:
         self.stop(agent_id)
         self.broker.forget_agent(agent_id)
+        self.channels.forget_agent(agent_id)
         with self._lock:
             self._agents.pop(agent_id, None)
             self._summaries.pop(agent_id, None)
@@ -670,6 +750,7 @@ class AgentManager:
                 self.stop(agent_id)
             except KeyError:
                 pass
+        self.channels.close()
 
     # ---- chat --------------------------------------------------------------------------
     def send_message(self, agent_id: str, text: str) -> dict[str, Any]:
@@ -693,6 +774,7 @@ class AgentManager:
         run.turn_active = True
         run.cancelled = False
         agent.error = ""
+        agent.attention = ""
         agent.task = text[:300]
         self._add_item(agent, "user", text=text)
         self._touch(agent)
@@ -725,12 +807,31 @@ class AgentManager:
                     return
                 if stop_reason == "cancelled":
                     self._add_item(agent, "system", text="Turn cancelled.")
+                reply = self._last_reply(agent)
+            self._emit({"type": "turn_finished", "agent_id": agent.id, "stop_reason": stop_reason, "text": reply})
+            if not text.startswith("[#"):  # turns that answer a channel delivery stay out of the creator's bell
+                self._notify(agent, reply[:200] or f"Turn finished ({stop_reason or 'done'})", "info",
+                             {"stop_reason": stop_reason})
+            with self._lock:
+                if run.stopping:
+                    return
                 text = agent.queue.pop(0) if agent.queue else None
                 if text is None:
                     run.turn_active = False
                     self._touch(agent)
                 else:
                     self._begin_turn(agent, run, text)
+
+    @staticmethod
+    def _last_reply(agent: Agent) -> str:
+        """The agent's text since the last user message."""
+        parts: list[str] = []
+        for item in reversed(agent.transcript):
+            if item["type"] == "user":
+                break
+            if item["type"] == "agent":
+                parts.append(item.get("text", ""))
+        return "".join(reversed(parts)).strip()
 
     def cancel_turn(self, agent_id: str) -> Agent:
         """Stop the current turn (queued messages are dropped too)."""
@@ -752,12 +853,15 @@ class AgentManager:
         return agent
 
     # ---- access ---------------------------------------------------------------------------
-    def set_access(self, agent_id: str, tools: Any = None, dirs: Any = None, approval_mode: Any = None) -> Agent:
+    def set_access(
+        self, agent_id: str, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
+        builtin: Any = None, self_join: Any = None,
+    ) -> Agent:
         agent = self.get(agent_id)
         with self._lock:
-            before = list(agent.access.tools)
-            agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode)
-            changed = before != agent.access.tools
+            before = (list(agent.access.tools), agent.access.builtin, agent.access.self_join)
+            agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode, builtin=builtin, self_join=self_join)
+            changed = before != (agent.access.tools, agent.access.builtin, agent.access.self_join)
             self._touch(agent)
         self._save()
         if changed and self.on_tools_changed:
@@ -775,8 +879,18 @@ class AgentManager:
         self, agent: Agent, tool_name: str, tool_input: dict[str, Any], kind: str, extra_paths: list[str] | None = None
     ) -> tuple[str, str] | None:
         """Decisions the policy makes by itself (host tool grants, folder access). None = ask the broker."""
+        if tool_name in _INTERNAL_TOOLS and agent.access.approval_mode != "deny_all":
+            # Agent bookkeeping that touches nothing outside the session (loading tool schemas, todo lists).
+            return (ALLOW, "Internal agent tool")
         remainder = self._host_tool_name(tool_name)
-        if remainder is not None and self.toolbox is not None:
+        if remainder in BUILTIN_NAMES:  # built-in tools are never host tools and cannot be shadowed by them
+            if not agent.access.builtin:
+                decision = (DENY, "Built-in tools are turned off for this agent")
+            elif agent.access.approval_mode == "deny_all":
+                decision = (DENY, "Approval mode is deny_all")
+            else:
+                decision = (ALLOW, f"Built-in tool {remainder}")
+        elif remainder is not None and self.toolbox is not None:
             entry = self.toolbox.resolve(remainder)
             if entry is None or not agent.access.tool_granted(entry["name"]):
                 decision = (DENY, "Host tool is not granted to this agent")
@@ -891,6 +1005,24 @@ class AgentManager:
         Path(path).write_text(str(params.get("content", "")), encoding="utf-8")
         return None
 
+    # ---- notifications ----------------------------------------------------------------------------
+    def _notify(self, agent: Agent, text: str, urgency: str = "info", data: Any = None) -> dict[str, Any]:
+        return self.notifications.add(agent.id, agent.name, text, urgency, data)
+
+    def notify_creator(self, agent_id: str, text: str, urgency: str = "info", data: Any = None) -> dict[str, Any]:
+        """A notification from an agent to its creator; a question or blocker also shows in its status line."""
+        agent = self.get(agent_id)
+        item = self._notify(agent, text, urgency, data)
+        if urgency in ("question", "blocker"):
+            with self._lock:
+                agent.attention = f"{urgency.capitalize()}: {item['text']}".splitlines()[0][:200]
+                self._touch(agent)
+        return item
+
+    def _on_notification_added(self, item: dict[str, Any]) -> None:
+        self._emit({"type": "notification", "notification": item})
+        self.bump()
+
     # ---- broker events -------------------------------------------------------------------------------
     def _on_broker_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -905,6 +1037,11 @@ class AgentManager:
                     run.pending[approval["id"]] = approval["title"]
                     self._pending_owner[approval["id"]] = agent.id
                     self._touch(agent)
+                else:
+                    agent = None
+            if agent is not None:
+                self._notify(agent, f"Approval needed: {approval['title']}", "question",
+                             {"approval_id": approval["id"], "tool_name": approval.get("tool_name", "")})
         elif kind == "approval_resolved":
             with self._lock:
                 owner = self._pending_owner.pop(event["id"], None)

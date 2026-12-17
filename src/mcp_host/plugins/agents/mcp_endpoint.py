@@ -10,6 +10,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Iterator
 
 from mcp_host.host import MCPHost
+from mcp_host.plugins.agents import builtin_tools
 from mcp_host.schema_utils import schema_from_handler
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ class HostToolbox:
     def catalog(self) -> list[dict[str, str]]:
         """[{name: "plugin.capability", mcp_name, plugin, capability, description}] for enabled tools."""
         entries: list[dict[str, str]] = []
-        used: set[str] = set()
+        used: set[str] = set(builtin_tools.BUILTIN_NAMES)  # a host tool can never take a built-in name
         for plugin in self._host.list_plugins():
             if plugin in self._exclude:
                 continue
@@ -190,7 +191,7 @@ class AgentMCPEndpoint:
             return {}
         policy = self._manager.access_of(agent_id)
         if method == "tools/list":
-            return {"tools": [self.toolbox.definition(e) for e in self.toolbox.granted(policy)]}
+            return {"tools": builtin_tools.listed(policy) + [self.toolbox.definition(e) for e in self.toolbox.granted(policy)]}
         if method == "tools/call":
             name = params.get("name")
             if not isinstance(name, str):
@@ -198,6 +199,10 @@ class AgentMCPEndpoint:
             arguments = params.get("arguments") or {}
             if not isinstance(arguments, dict):
                 raise _RpcError(-32602, "Invalid params: 'arguments' must be an object")
+            if name in builtin_tools.BUILTIN_NAMES:
+                if not policy.builtin:
+                    raise _RpcError(-32602, f"Tool '{name}' is not available to this agent")
+                return builtin_tools.call(self._manager, self._manager.get(agent_id), name, arguments)
             entry = self.toolbox.resolve(name)
             if entry is None or not policy.tool_granted(entry["name"]):
                 raise _RpcError(-32602, f"Tool '{name}' is not granted to this agent")

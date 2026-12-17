@@ -8,6 +8,7 @@ def isolate_host_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     """Prevent tests from reading or mutating the repo's .settings/ui_state.json."""
     settings_file = str(tmp_path / "ui_state.json")
     monkeypatch.setattr(MCPHost, "_get_settings_path", lambda self: settings_file)
+    monkeypatch.setenv("AGENT_CHAT_DB_PATH", str(tmp_path / "default_agent_chat.db"))  # never the real chat history
 
 
 @pytest.fixture

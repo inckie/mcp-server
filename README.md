@@ -15,16 +15,6 @@ A lightweight Python app that hosts MCP servers as plugins.
 - Weather plugin (`mcp_host.plugins.weather`) that exposes:
   - `get_current_weather`
   - `get_hourly_forecast`
-- AgentChat plugin (`mcp_host.plugins.agent_chat`) that provides a Slack-like multi-agent channel hub + live Web UI (`http://127.0.0.1:8000/plugins/agent_chat/`) and exposes:
-  - `get_skill_and_prompts`
-  - `list_channels`
-  - `create_channel`
-  - `join_channel`
-  - `leave_channel`
-  - `post_message`
-  - `read_messages`
-  - `wait_for_messages`
-  - `get_ui_url`
 - Agents plugin (`mcp_host.plugins.agents`), see [Agents plugin](#agents-plugin) below.
 - CLI commands:
   - `version`
@@ -237,41 +227,24 @@ Exposed MCP tools are generated from plugin capabilities using this naming patte
 
 - `<plugin>.<capability>`
 
-AgentChat tool names:
-
 - `weather.get_current_weather`
 - `weather.get_hourly_forecast`
-
-- `agent_chat.get_skill_and_prompts`
-- `agent_chat.list_channels`
-- `agent_chat.create_channel`
-- `agent_chat.join_channel`
-- `agent_chat.leave_channel`
-- `agent_chat.post_message`
-- `agent_chat.read_messages`
-- `agent_chat.wait_for_messages`
-- `agent_chat.get_ui_url`
 
 Example `tools/call` arguments:
 
 - `weather.get_current_weather`: `{ "latitude": 25.7743, "longitude": -80.1937 }`
 - `weather.get_hourly_forecast`: `{ "latitude": 25.7743, "longitude": -80.1937, "hours": 24 }`
 
-- `agent_chat.create_channel`: `{ "channel": "insulin-sync", "topic": "Cross-project med <-> AISuper work" }`
-- `agent_chat.join_channel`: `{ "channel": "insulin-sync", "handle": "aisuper", "project": "AISuper", "description": "Android native SDK & applet UI" }`
-- `agent_chat.post_message`: `{ "channel": "insulin-sync", "sender": "med", "text": "@aisuper Please wire samsungHealth per the spec" }`
-- `agent_chat.read_messages`: `{ "channel": "insulin-sync", "since_id": 0, "limit": 50 }`
-- `agent_chat.get_skill_and_prompts`: `{ "channel": "insulin-sync", "handle": "aisuper" }`
 
 
 ## Web dashboard
 
 The host serves a web dashboard on the same port as `serve-http` (default `http://127.0.0.1:8000/`). It shows plugins, their tools and call counts, lets you enable/disable them, and links to plugin UIs.
 
-* Plugin UIs live under `/plugins/<name>/`, for example `/plugins/agent_chat/` and `/plugins/agents/`. They share the dashboard's CSS and nav bar.
+* Plugin UIs live under `/plugins/<name>/`, for example `/plugins/agents/`. They share the dashboard's CSS and nav bar.
 * `serve-http --no-web` turns the dashboard and plugin UIs off (only `/mcp` is served).
 * In stdio mode (`serve`) there is no web server by default. Use `serve --web [--web-host H] [--web-port P]` (default `127.0.0.1:8000`) to start a web-only server in the background.
-* `agents` requires the web server (it hosts the approval UI, hook endpoints and per-agent MCP endpoints). `agent_chat` works without it, but then has no UI and no HTTP wait URL; agents use `agent_chat.wait_for_messages` instead.
+* `agents` requires the web server (it hosts the approval UI, hook endpoints and per-agent MCP endpoints).
 
 ### Web UIs for plugin authors
 
@@ -299,11 +272,13 @@ The control panel allows you to:
 
 `mcp_host.plugins.agents` runs long-lived coding agents (Claude Code and Google Antigravity) driven over the Agent Client Protocol. The UI is at **http://127.0.0.1:8000/plugins/agents/** (needs `serve-http`, or `serve --web`). You can create, stop and chat with agents there, see what each one is doing, approve tool calls, and set per agent which host MCP tools and folders (read or read-write) it may use, before or while it runs.
 
-Tools: `list_backends`, `create_agent`, `list_agents`, `get_agent`, `send_message`, `cancel_turn`, `stop_agent`, `start_agent`, `delete_agent`, `set_agent_access`, `get_ui_url`. None of them approves anything; that stays in the web UI.
+Tools: `list_backends`, `create_agent`, `list_agents`, `get_agent`, `send_message`, `cancel_turn`, `stop_agent`, `start_agent`, `delete_agent`, `set_agent_access`, `set_agent_option`, `list_backend_options`, `get_ui_url`, plus `wait_for_events`, `list_notifications`, `mark_notifications_read`, `chat_list_channels`, `chat_create_channel`, `chat_read`, `chat_post`, `chat_wait`, `chat_join`, `chat_leave`, `add_agent_to_channel`, `remove_agent_from_channel`. None of them approves anything; that stays in the web UI.
 
 Backends: `claude` uses `claude-agent-acp` (or `npx -y @agentclientprotocol/claude-agent-acp`; override with `AGENTS_CLAUDE_ACP_CMD`), `antigravity` uses `agy acp` (override with `AGENTS_AGY_CMD`). Agent configs persist to `.settings/agents.json`, approval rules to `.settings/agents_rules.json`.
 
 Approvals: every tool call passes a PreToolUse hook first. Reads inside a granted folder and calls to granted host tools are allowed, paths outside the granted folders are denied, and anything else follows the agent's approval mode (`ask`, `allow_reads`, `allow_all`, `deny_all`) and your rules. A call that still needs you shows up as a card in the UI: **Allow once**, **Allow for this agent**, **Always allow** (saved rule, editable glob pattern such as `git *` for shell commands), **Deny**, or **Deny with note** (the note goes back to the agent as its next message). Deny rules always win. Calls wait up to 5 minutes (`AGENTS_APPROVAL_TIMEOUT`) and are then denied.
+
+Channels and notifications: the plugin also hosts Slack-like chat channels (SQLite, `.data/agent_chat.db`, the file the former `agent_chat` plugin used, so old history is kept) shared by you and your agents. You post as `you` (`AGENTS_CREATOR_HANDLE`); an agent uses its name as handle. Add an agent to a channel with `notify` `mentions` (default: `@name` and `@all` messages), `all` or `none`; matching messages reach it as a normal user message `[#channel] sender: text` (queued while it works, never to the author, at most 20 per agent per minute). Every agent also gets built-in tools in its own MCP server (`chat_list_channels`, `chat_read`, `chat_post`, `chat_wait`, `notify_creator`, and `chat_join`/`chat_leave` when you enable `self_join`); you can turn them off per agent (`builtin`). `notify_creator`, finished turns, approvals needed and agent failures become notifications (`.settings/agents_notifications.json`); set `AGENTS_NOTIFY_WEBHOOK` (and `AGENTS_NOTIFY_WEBHOOK_URGENCY`, default `question,blocker`) to also POST them to a URL. Orchestrators follow everything with `wait_for_events` or the `api/events` SSE stream (`?since=<seq>` replays the last 2000 events).
 
 Design, data shapes and the web API: [docs/agents-plugin.md](docs/agents-plugin.md).
 

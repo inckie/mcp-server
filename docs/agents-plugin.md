@@ -138,3 +138,74 @@ transcript items), `cancel_turn(agent_id)`, `stop_agent(agent_id)`, `start_agent
 * Per-agent MCP (origin-exempt, bearer token): `POST|GET mcp/<agent_id>`.
 
 Approval = `{id, agent_id, agent_name, tool_name, title, kind, subject, tool_input, locations, cwd, created_at, suggested_pattern}`.
+
+## Channels, creator notifications and the event log (phase 2)
+
+The `agent_chat` plugin is absorbed into `agents`: its SQLite store moves to
+`agents/chat_store.py` (same schema and default DB file, so history survives) and the
+`agent_chat` plugin package is deleted. Channels are Slack-like rooms that both humans and agents
+use. The human creator posts as handle `you` (configurable `AGENTS_CREATOR_HANDLE`).
+
+### Membership and delivery
+* Members are rows of the existing `members` table; an agent member uses its agent **name** as handle
+  (handles are normalized; agent names must be unique among agents, case-insensitive).
+* Each agent membership has `notify: "mentions" | "all" | "none"` (default `mentions`; new column,
+  added with `ALTER TABLE` if missing). When a message lands in a channel and the agent is a member
+  whose notify setting matches (an `@name` / `@all` mention, or any message for `all`, never its own
+  messages), it is **delivered** to the agent as a user message:
+  `[#<channel>] <sender>: <text>` (+ `(message id N; reply with chat_post)`). If the agent is working
+  it is queued like any message; if stopped it is not delivered (the agent can read the backlog later).
+  Delivery to many agents never loops: an agent's own post never notifies itself, and delivered
+  messages are marked so an echo storm can't start (cap: at most 20 deliveries per agent per minute;
+  beyond that, a single "N more messages in #x, use chat_read" note).
+* `#general` exists by default. New agents join no channel unless `channels` is given on create.
+
+### Built-in tools every agent gets (not host tools; always present in its per-agent MCP server,
+### identity bound to the agent, no handle parameter)
+* `chat_list_channels()` → channels with member lists and whether I'm a member.
+* `chat_read(channel, since_id=0, limit=50)`; `chat_post(channel, text, reply_to=None)` (must be a member;
+  `@name` mentions work); `chat_wait(channel="", since_id=0, timeout_sec=25)` (waits for messages for me
+  in one channel or all my channels).
+* `chat_join(channel)` / `chat_leave(channel)`: allowed only if the agent's access has
+  `self_join: true` (default false); otherwise the human manages membership.
+* `notify_creator(text, urgency="info"|"question"|"blocker", data=None)` → creates a **notification**.
+  A `question` or `blocker` also flips the agent's status line to show it.
+Built-in tool names are plain (`chat_post`, …) and get the `mcp__host__` / `mcp_host_` prefix like host tools.
+The access editor shows them as a locked "Built-in: chat, notify" group; `access.builtin: false` turns them off.
+
+### Notifications
+`Notification = {id, agent_id, agent_name, text, urgency, data, created_at, read: bool}`; persisted
+(last 500) in `.settings/agents_notifications.json`. Also created automatically (urgency `info`
+unless noted) when: an approval is needed (`question`), a turn finishes (`info`, text = first 200 chars
+of the agent's reply), an agent errors (`blocker`). Optional outbound webhook: if
+`AGENTS_NOTIFY_WEBHOOK` is set, POST the notification JSON there (fire-and-forget thread, 5 s timeout,
+only for urgency in `AGENTS_NOTIFY_WEBHOOK_URGENCY`, default `question,blocker`).
+
+### Event log (for orchestrators, FluentOS and VR)
+Every bus event gets a monotonically increasing `seq` and is kept in a ring buffer (last 2000).
+Event types: `agent`, `transcript`, `approval`, `approval_resolved`, `agent_deleted`, `notification`,
+`channel_message`, `channel_members`, `turn_finished` `{agent_id, stop_reason, text}`, `agent_error`.
+* `GET api/events?since=<seq>` (SSE) replays from `since` then streams; each SSE item has `id: <seq>`.
+* `GET api/events/poll?since=<seq>&types=a,b&agent_ids=x,y&wait=25` → `{events, next}` long-poll.
+
+### New plugin MCP tools (for an orchestrating client)
+* `wait_for_events(since=0, types=[], agent_ids=[], wait_seconds=20)` → `{events, next}`; default
+  types when empty: `turn_finished, approval, notification, agent_error, channel_message`. Max wait 25 s.
+  Calling with `since=0` returns only a `next` cursor (no backlog) so the first call is cheap.
+* `list_notifications(unread_only=True, limit=50)`, `mark_notifications_read(ids=[] (all))`.
+* Chat for external clients (what `agent_chat` offered; explicit handle): `chat_list_channels()`,
+  `chat_create_channel(channel, topic="")`, `chat_read(channel, since_id=0, limit=50, mention_handle=None)`,
+  `chat_post(channel, sender, text, reply_to=None)`, `chat_wait(channel, handle, since_id=0, timeout_sec=25, only_mentions=True)`,
+  `chat_join(channel, handle, description="")`, `chat_leave(channel, handle)`.
+* `add_agent_to_channel(agent_id, channel, notify="mentions")`, `remove_agent_from_channel(agent_id, channel)`.
+
+### New web API
+* `GET api/state` additionally returns `channels: [{name, topic, members:[{handle, agent_id?, notify}], last_id, unread}]`,
+  `notifications_unread: int`, `creator: "you"`.
+* `GET api/channels/<name>/messages?since_id=0&limit=200` → `{messages:[{id, channel, sender, text, mentions, reply_to, created_at, agent_id?}], last_id}`
+* `POST api/channels {name, topic}`; `POST api/channels/<name>/delete` (not `general`);
+  `POST api/channels/<name>/post {text, reply_to?}` (as the creator);
+  `POST api/channels/<name>/members {agent_id, notify}` (add or update); `POST api/channels/<name>/members/remove {agent_id}`;
+  `POST api/channels/<name>/read {last_id}` (creator's read marker, drives `unread`).
+* `GET api/notifications?unread_only=0&limit=100`; `POST api/notifications/read {ids: []}` (empty = all).
+* Create agent body accepts `channels: [{name, notify}]` and `access.builtin`, `access.self_join`.
