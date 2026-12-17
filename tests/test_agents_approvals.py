@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+from mcp_host.plugins.agents.approvals import ALLOW, ASK, DENY, ApprovalBroker
+
+
+def _wait_pending(b: ApprovalBroker, n: int = 1) -> list[dict]:
+    end = time.time() + 5
+    while len(b.list_pending()) < n and time.time() < end:
+        time.sleep(0.01)
+    return b.list_pending()
+
+
+def test_claude_code_still_reexports_the_broker() -> None:
+    from mcp_host.plugins.claude_code import approvals as old
+
+    assert old.ApprovalBroker is ApprovalBroker and old.ALLOW == ALLOW
+
+
+def test_agent_scope_rules(tmp_path: Path) -> None:
+    b = ApprovalBroker(tmp_path / "r.json")
+    b.add_rule("Write", "*", ALLOW, task_id="agent1")
+    assert b.evaluate("Write", {"file_path": "x"}, "agent1")[0] == ALLOW
+    assert b.evaluate("Write", {"file_path": "x"}, "agent2")[0] == ASK
+    assert ApprovalBroker(tmp_path / "r.json").list_rules() == []
+    b.forget_agent("agent1")
+    assert b.evaluate("Write", {"file_path": "x"}, "agent1")[0] == ASK
+
+
+def test_pending_carries_agent_info_and_events() -> None:
+    b = ApprovalBroker(None)
+    events: list[dict] = []
+    b.add_listener(events.append)
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(b.request_detailed(
+        "Bash", {"command": "ls"}, "a1", "/w", timeout=5, agent_name="Bot", title="List files",
+        kind="execute", locations=[{"path": "/w"}])))
+    t.start()
+    p = _wait_pending(b)[0]
+    assert p["agent_id"] == "a1" and p["agent_name"] == "Bot" and p["title"] == "List files"
+    assert p["kind"] == "execute" and p["locations"] == [{"path": "/w"}] and p["cwd"] == "/w"
+    b.decide(p["id"], DENY, remember="agent", note="use dir instead")
+    t.join(5)
+    assert out == [(DENY, "Denied in the approval UI: use dir instead", "use dir instead")]
+    kinds = [e["type"] for e in events]
+    assert "approval" in kinds and "approval_resolved" in kinds
+    # "agent" scope stored the deny for this agent only
+    assert b.evaluate("Bash", {"command": "ls"}, "a1")[0] == DENY
+    assert b.evaluate("Bash", {"command": "ls"}, "a2")[0] == ASK
+
+
+def test_per_agent_mode_override_and_kind() -> None:
+    b = ApprovalBroker(None)
+    assert b.evaluate("anything", {}, "a", kind="read", mode="allow_reads")[0] == ALLOW
+    assert b.evaluate("anything", {}, "a", kind="edit", mode="allow_reads")[0] == ASK
+    assert b.evaluate("Bash", {"command": "x"}, "a", mode="deny_all")[0] == DENY
+    assert b.evaluate("Bash", {"command": "x"}, "a", mode="allow_all")[0] == ALLOW
+    assert b.mode == "ask"  # global untouched
+
+
+def test_task_alias_for_agent_scope() -> None:
+    b = ApprovalBroker(None)
+    t = threading.Thread(target=lambda: b.request("Edit", {"file_path": "f"}, "a1", timeout=5))
+    t.start()
+    p = _wait_pending(b)[0]
+    b.decide(p["id"], ALLOW, remember="task")
+    t.join(5)
+    assert b.list_rules()[0]["task_id"] == "a1"
+
+
+def test_cancel_agent_requests_denies_waiters() -> None:
+    b = ApprovalBroker(None)
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(b.request("Bash", {"command": "x"}, "a1", timeout=5)))
+    t.start()
+    _wait_pending(b)
+    b.cancel_agent_requests("a1")
+    t.join(5)
+    assert out[0][0] == DENY

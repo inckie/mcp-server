@@ -1,0 +1,779 @@
+"""AgentManager: runs coding agents over ACP and keeps the state the UI and tools read."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import queue
+import shutil
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from mcp_host.plugins.agents.acp_client import ACPClient, ACPError
+from mcp_host.plugins.agents.approvals import ALLOW, DENY, ApprovalBroker
+from mcp_host.plugins.agents.backends import MCP_SERVER_NAME, TOKEN_ENV, Backend
+from mcp_host.plugins.agents.policy import AccessPolicy, check_paths, extract_paths, guess_kind
+
+MAX_TRANSCRIPT = 500
+_HOST_TOOL_PREFIXES = (f"mcp__{MCP_SERVER_NAME}__", f"mcp_{MCP_SERVER_NAME}_")
+_LIVE = ("idle", "working", "waiting_approval")
+_ALLOW_KINDS = ("allow_once", "allow_always")
+_REJECT_KINDS = ("reject_once", "reject_always")
+
+
+@dataclass
+class Agent:
+    id: str
+    name: str
+    backend: str
+    cwd: str
+    model: str = ""
+    status: str = "stopped"  # starting | idle | working | waiting_approval | stopped | error
+    task: str = ""
+    status_line: str = ""
+    title: str = ""
+    session_id: str = ""
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    error: str = ""
+    access: AccessPolicy = field(default_factory=AccessPolicy)
+    transcript: list[dict[str, Any]] = field(default_factory=list)
+    queue: list[str] = field(default_factory=list)
+    usage: dict[str, Any] | None = None
+    pending_count: int = 0
+    seq: int = 0  # last transcript item id handed out
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model,
+            "status": self.status, "task": self.task, "status_line": self.status_line, "title": self.title,
+            "session_id": self.session_id, "created_at": self.created_at, "updated_at": self.updated_at,
+            "error": self.error, "access": self.access.to_dict(), "queue": list(self.queue),
+            "usage": self.usage, "pending_count": self.pending_count,
+        }
+
+    def to_dict(self, transcript_limit: int | None = None) -> dict[str, Any]:
+        data = self.summary()
+        items = self.transcript if transcript_limit is None else self.transcript[-transcript_limit:] if transcript_limit > 0 else []
+        data["transcript"] = copy.deepcopy(items)
+        return data
+
+    def persisted(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model,
+            "title": self.title, "created_at": self.created_at, "access": self.access.to_dict(),
+        }
+
+
+class _Run:
+    """Everything that exists only while an agent process is alive."""
+
+    def __init__(self) -> None:
+        self.token = uuid.uuid4().hex
+        self.client: ACPClient | None = None
+        self.turn_active = False
+        self.cancelled = False
+        self.stopping = False
+        self.tools: dict[str, dict[str, Any]] = {}  # toolCallId -> transcript item
+        self.pending: dict[str, str] = {}  # approval id -> title
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, dict):
+        if content.get("type") == "text":
+            return str(content.get("text", ""))
+        return f"[{content.get('type', 'content')}]"
+    if isinstance(content, list):
+        return "".join(_content_text(c) for c in content)
+    return ""
+
+
+class AgentManager:
+    def __init__(
+        self,
+        broker: ApprovalBroker,
+        backends: dict[str, Backend],
+        web_url: Callable[[], str],
+        state_root: str | Path,
+        config_path: str | Path | None = None,
+    ) -> None:
+        self.broker = broker
+        self.backends = backends
+        self._web_url = web_url
+        self._state_root = Path(state_root)
+        self._config_path = Path(config_path) if config_path else None
+        self.toolbox: Any = None  # HostToolbox, set by the plugin
+        self.on_tools_changed: Callable[[str | None], None] | None = None
+        self.on_agent_closed: Callable[[str], None] | None = None
+
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._version = 1
+        self._agents: dict[str, Agent] = {}
+        self._runs: dict[str, _Run] = {}
+        self._summaries: dict[str, dict[str, Any]] = {}
+        self._pending_owner: dict[str, str] = {}
+        self._subscribers: list[queue.Queue] = []
+        self._backend_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
+        self._load()
+        broker.add_listener(self._on_broker_event)
+
+    # ---- persistence ------------------------------------------------------------
+    def _load(self) -> None:
+        if not self._config_path or not self._config_path.exists():
+            return
+        try:
+            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for raw in data.get("agents", []):
+            try:
+                agent = Agent(
+                    id=raw["id"], name=raw["name"], backend=raw["backend"], cwd=raw["cwd"],
+                    model=raw.get("model", ""), title=raw.get("title", ""),
+                    created_at=raw.get("created_at", time.time()), access=AccessPolicy.from_dict(raw.get("access")),
+                )
+            except (KeyError, ValueError):
+                continue
+            agent.status_line = "Stopped"
+            self._agents[agent.id] = agent
+
+    def _save(self) -> None:
+        if not self._config_path:
+            return
+        with self._lock:
+            payload = {"agents": [a.persisted() for a in self._agents.values()]}
+        self._config_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._config_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, self._config_path)
+
+    # ---- change tracking ----------------------------------------------------------
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
+
+    def bump(self) -> None:
+        with self._cond:
+            self._version += 1
+            self._cond.notify_all()
+
+    def wait_for_change(self, since: int, timeout: float) -> int:
+        with self._cond:
+            if self._version == since:
+                self._cond.wait(timeout)
+            return self._version
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+
+    def subscribe(self) -> tuple[queue.Queue, list[dict[str, Any]]]:
+        """(queue of future events, events describing the present state)."""
+        q: queue.Queue = queue.Queue(maxsize=2000)
+        with self._lock:
+            self._subscribers.append(q)
+            snapshot: list[dict[str, Any]] = [{"type": "agent", "agent": a.summary()} for a in self._agents.values()]
+        snapshot += [{"type": "approval", "approval": p} for p in self.broker.list_pending()]
+        return q, snapshot
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subscribers:
+                self._subscribers.remove(q)
+
+    def _touch(self, agent: Agent) -> None:
+        """Recompute derived fields; publish the agent if its summary changed."""
+        with self._lock:
+            run = self._runs.get(agent.id)
+            if run is not None and agent.status in _LIVE:
+                agent.status = "waiting_approval" if run.pending else ("working" if run.turn_active else "idle")
+            agent.pending_count = len(run.pending) if run else 0
+            agent.status_line = self._status_line(agent, run)
+            agent.updated_at = time.time()
+            summary = agent.summary()
+            key = {k: v for k, v in summary.items() if k != "updated_at"}
+            if self._summaries.get(agent.id) == key:
+                return
+            self._summaries[agent.id] = key
+            self._version += 1
+            self._cond.notify_all()
+        self._emit({"type": "agent", "agent": summary})
+
+    def _status_line(self, agent: Agent, run: _Run | None) -> str:
+        if run is not None and run.pending:
+            return f"Waiting for approval: {next(iter(run.pending.values()))}"
+        if agent.status == "starting":
+            return "Starting…"
+        if agent.status == "stopped":
+            return "Stopped"
+        if agent.status == "error":
+            return f"Error: {agent.error}".splitlines()[0][:200]
+        if agent.status == "working":
+            for item in reversed(agent.transcript):
+                if item["type"] == "user":
+                    break
+                if item["type"] == "tool" and item["tool"].get("status") in ("pending", "in_progress"):
+                    return str(item["tool"].get("title") or item["tool"].get("kind") or "Working…")
+            return "Thinking…"
+        for item in reversed(agent.transcript):
+            if item["type"] == "agent" and item.get("text", "").strip():
+                return item["text"].strip().splitlines()[-1][:160]
+        return ""
+
+    # ---- transcript ------------------------------------------------------------------
+    def _add_item(self, agent: Agent, type_: str, **fields: Any) -> dict[str, Any]:
+        agent.seq += 1
+        item = {"id": agent.seq, "type": type_, "ts": time.time(), **fields}
+        agent.transcript.append(item)
+        del agent.transcript[:-MAX_TRANSCRIPT]
+        self._emit({"type": "transcript", "agent_id": agent.id, "item": copy.deepcopy(item)})
+        return item
+
+    def _item_changed(self, agent: Agent, item: dict[str, Any]) -> None:
+        item["ts"] = time.time()
+        self._emit({"type": "transcript", "agent_id": agent.id, "item": copy.deepcopy(item)})
+
+    def _append_text(self, agent: Agent, type_: str, text: str) -> None:
+        if not text:
+            return
+        last = agent.transcript[-1] if agent.transcript else None
+        if last is not None and last["type"] == type_:
+            last["text"] += text
+            self._item_changed(agent, last)
+        else:
+            self._add_item(agent, type_, text=text)
+
+    def _on_update(self, agent: Agent, run: _Run, update: dict[str, Any]) -> None:
+        kind = update.get("sessionUpdate")
+        with self._lock:
+            if kind == "agent_message_chunk":
+                self._append_text(agent, "agent", _content_text(update.get("content")))
+            elif kind == "agent_thought_chunk":
+                self._append_text(agent, "thought", _content_text(update.get("content")))
+            elif kind in ("tool_call", "tool_call_update"):
+                self._on_tool(agent, run, update)
+            elif kind == "plan":
+                self._on_plan(agent, update.get("entries") or [])
+            elif kind == "usage_update":
+                agent.usage = {"used": update.get("used"), "size": update.get("size")}
+            elif kind == "session_info_update":
+                if update.get("title"):
+                    agent.title = str(update["title"])
+                    self._save()
+            else:
+                return
+            self._touch(agent)
+
+    def _on_tool(self, agent: Agent, run: _Run, update: dict[str, Any]) -> None:
+        tid = str(update.get("toolCallId", ""))
+        item = run.tools.get(tid)
+        if item is None:
+            tool = {"toolCallId": tid, "title": "", "kind": "other", "status": "pending", "locations": [], "input": None}
+            item = self._add_item(agent, "tool", tool=tool)
+            run.tools[tid] = item
+        tool = item["tool"]
+        for key in ("title", "kind", "status", "locations"):
+            if update.get(key) is not None:
+                tool[key] = update[key]
+        if update.get("rawInput") is not None:
+            tool["input"] = update["rawInput"]
+        self._item_changed(agent, item)
+
+    def _on_plan(self, agent: Agent, entries: list[Any]) -> None:
+        for item in reversed(agent.transcript):
+            if item["type"] == "user":
+                break
+            if item["type"] == "plan":
+                item["entries"] = entries
+                self._item_changed(agent, item)
+                return
+        self._add_item(agent, "plan", entries=entries)
+
+    # ---- queries ---------------------------------------------------------------------
+    def get(self, agent_id: str) -> Agent:
+        with self._lock:
+            agent = self._agents.get(agent_id)
+        if agent is None:
+            raise KeyError(f"Unknown agent '{agent_id}'")
+        return agent
+
+    def summaries(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [a.summary() for a in sorted(self._agents.values(), key=lambda a: a.created_at)]
+
+    def summary(self, agent_id: str) -> dict[str, Any]:
+        agent = self.get(agent_id)
+        with self._lock:
+            return agent.summary()
+
+    def detail(self, agent_id: str, transcript_limit: int | None = 200) -> dict[str, Any]:
+        agent = self.get(agent_id)
+        with self._lock:
+            return agent.to_dict(transcript_limit)
+
+    def access_of(self, agent_id: str) -> AccessPolicy:
+        return self.get(agent_id).access
+
+    def backend_info(self) -> list[dict[str, Any]]:
+        now = time.time()
+        if now - self._backend_cache[0] > 5:
+            info = []
+            for b in self.backends.values():
+                ok, detail = b.detect()
+                info.append({"id": b.id, "name": b.name, "available": ok, "detail": detail})
+            self._backend_cache = (now, info)
+        return self._backend_cache[1]
+
+    def wait_until(self, agent_id: str, predicate: Callable[[Agent], bool], timeout: float) -> Agent:
+        agent = self.get(agent_id)
+        deadline = time.time() + max(timeout, 0.0)
+        with self._cond:
+            while not predicate(agent):
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                self._cond.wait(remaining)
+        return agent
+
+    def wait_settled(self, agent_id: str, timeout: float) -> Agent:
+        """Wait until the agent is not starting or working (idle, waiting for approval, stopped or failed)."""
+        return self.wait_until(agent_id, lambda a: a.status not in ("starting", "working"), timeout)
+
+    def authorize(self, agent_id: str, token: str) -> Agent | None:
+        with self._lock:
+            agent, run = self._agents.get(agent_id), self._runs.get(agent_id)
+        if agent is None or run is None or run.stopping or not token or token != run.token:
+            return None
+        return agent
+
+    # ---- lifecycle ---------------------------------------------------------------------
+    def create(
+        self,
+        backend: str,
+        name: str = "",
+        cwd: str = "",
+        model: str = "",
+        tools: Any = None,
+        dirs: Any = None,
+        approval_mode: str = "ask",
+        prompt: str = "",
+        start: bool = True,
+    ) -> Agent:
+        if backend not in self.backends:
+            raise ValueError(f"Unknown backend '{backend}'. Available: {sorted(self.backends)}")
+        workdir = os.path.abspath(cwd or os.getcwd())
+        if not os.path.isdir(workdir):
+            raise ValueError(f"cwd does not exist: {workdir}")
+        access = AccessPolicy()
+        access.update(tools=tools or [], dirs=dirs or [], approval_mode=approval_mode or "ask")
+        if start:
+            self._base_url()
+        agent_id = uuid.uuid4().hex[:8]
+        agent = Agent(id=agent_id, name=(name or "").strip() or f"{backend}-{agent_id[:4]}", backend=backend,
+                      cwd=workdir, model=model or "", access=access)
+        if prompt.strip():
+            agent.queue.append(prompt)
+        with self._lock:
+            self._agents[agent_id] = agent
+        self._save()
+        self._touch(agent)
+        if start:
+            self.start(agent_id)
+        return agent
+
+    def _base_url(self) -> str:
+        url = self._web_url()
+        if not url:
+            raise RuntimeError(
+                "Agents need the host web dashboard; start the host with serve-http (or serve --web)."
+            )
+        return url
+
+    def start(self, agent_id: str) -> Agent:
+        agent = self.get(agent_id)
+        base = self._base_url()
+        with self._lock:
+            if agent.status in ("starting",) + _LIVE:
+                return agent
+            run = _Run()
+            self._runs[agent_id] = run
+            agent.status, agent.error = "starting", ""
+            self._touch(agent)
+        threading.Thread(target=self._launch, args=(agent, run, base), name=f"agent-{agent_id}", daemon=True).start()
+        return agent
+
+    def _launch(self, agent: Agent, run: _Run, base: str) -> None:
+        try:
+            backend = self.backends[agent.backend]
+            state_dir = self._state_root / agent.id
+            hook_url, mcp_url = f"{base}hook/{agent.id}", f"{base}mcp/{agent.id}"
+            backend.prepare(state_dir, hook_url, run.token)
+            extra_dirs = [d.path for d in agent.access.dirs if os.path.isdir(d.path)]
+            env = dict(os.environ)
+            env.update(backend.env(run.token))
+            client = ACPClient(
+                backend.command(state_dir, extra_dirs),
+                cwd=agent.cwd,
+                env=env,
+                on_notification=lambda m, p: self._on_notification(agent, run, m, p),
+                handlers={
+                    "session/request_permission": lambda p: self._permission(agent, run, p),
+                    "fs/read_text_file": lambda p: self._fs_read(agent, p),
+                    "fs/write_text_file": lambda p: self._fs_write(agent, p),
+                },
+                on_exit=lambda code: self._on_exit(agent, run, code),
+                name=f"agent-{agent.id}",
+            )
+            run.client = client
+            client.start()
+            client.request("initialize", {
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}, "terminal": False},
+                "clientInfo": {"name": "mcp-host-agents", "version": "1"},
+            }, timeout=90)
+            result = client.request(
+                "session/new",
+                backend.session_params(agent.cwd, mcp_url, run.token, state_dir, extra_dirs, agent.model),
+                timeout=90,
+            ) or {}
+            session_id = str(result.get("sessionId", ""))
+            if not session_id:
+                raise ACPError(-32603, "agent did not return a sessionId")
+        except Exception as exc:  # noqa: BLE001
+            self._mark_error(agent, run, f"{type(exc).__name__}: {exc}")
+            return
+        with self._lock:
+            if run.stopping:
+                return
+            agent.session_id = session_id
+            agent.status = "idle"
+            first = agent.queue.pop(0) if agent.queue else None
+            if first is not None:
+                self._begin_turn(agent, run, first)
+            else:
+                self._touch(agent)
+        if first is not None:
+            self._spawn_turns(agent, run, first)
+
+    def _on_notification(self, agent: Agent, run: _Run, method: str, params: dict[str, Any]) -> None:
+        if method == "session/update" and isinstance(params.get("update"), dict):
+            self._on_update(agent, run, params["update"])
+
+    def _mark_error(self, agent: Agent, run: _Run, message: str) -> None:
+        with self._lock:
+            if run.stopping or agent.status == "error":
+                return
+            client = run.client
+            tail = client.stderr_tail(8) if client else ""
+            agent.status = "error"
+            agent.error = f"{message}\n{tail}".strip()
+            run.turn_active = False
+            run.pending.clear()
+            if self._runs.get(agent.id) is run:
+                del self._runs[agent.id]
+            self._touch(agent)
+        self.broker.cancel_agent_requests(agent.id)
+        if client:
+            client.close(1.0)
+        self._closed(agent.id)
+
+    def _on_exit(self, agent: Agent, run: _Run, code: int | None) -> None:
+        if not run.stopping:
+            self._mark_error(agent, run, f"agent process exited (code {code})")
+
+    def _closed(self, agent_id: str) -> None:
+        if self.on_agent_closed:
+            self.on_agent_closed(agent_id)
+
+    def stop(self, agent_id: str) -> Agent:
+        agent = self.get(agent_id)
+        with self._lock:
+            run = self._runs.pop(agent_id, None)
+            if run is not None:
+                run.stopping = True
+                run.turn_active = False
+                run.pending.clear()
+            agent.queue.clear()
+            agent.status, agent.error = "stopped", ""
+            self._touch(agent)
+        self.broker.cancel_agent_requests(agent_id)
+        if run is not None and run.client is not None:
+            run.client.close()
+        self._closed(agent_id)
+        return agent
+
+    def delete(self, agent_id: str) -> None:
+        self.stop(agent_id)
+        self.broker.forget_agent(agent_id)
+        with self._lock:
+            self._agents.pop(agent_id, None)
+            self._summaries.pop(agent_id, None)
+            self._version += 1
+            self._cond.notify_all()
+        shutil.rmtree(self._state_root / agent_id, ignore_errors=True)
+        self._save()
+        self._emit({"type": "agent_deleted", "agent_id": agent_id})
+
+    def close(self) -> None:
+        for agent_id in list(self._agents):
+            try:
+                self.stop(agent_id)
+            except KeyError:
+                pass
+
+    # ---- chat --------------------------------------------------------------------------
+    def send_message(self, agent_id: str, text: str) -> dict[str, Any]:
+        """Start a turn now, or queue the text when the agent is busy. Returns {"queued": bool}."""
+        if not text or not text.strip():
+            raise ValueError("text is required")
+        agent = self.get(agent_id)
+        with self._lock:
+            run = self._runs.get(agent_id)
+            if run is None or agent.status not in ("starting",) + _LIVE:
+                raise ValueError(f"Agent is {agent.status}; start it first")
+            if agent.status == "starting" or run.turn_active:
+                agent.queue.append(text)
+                self._touch(agent)
+                return {"queued": True}
+            self._begin_turn(agent, run, text)
+        self._spawn_turns(agent, run, text)
+        return {"queued": False}
+
+    def _begin_turn(self, agent: Agent, run: _Run, text: str) -> None:
+        run.turn_active = True
+        run.cancelled = False
+        agent.error = ""
+        agent.task = text[:300]
+        self._add_item(agent, "user", text=text)
+        self._touch(agent)
+
+    def _spawn_turns(self, agent: Agent, run: _Run, text: str) -> None:
+        threading.Thread(target=self._turn_loop, args=(agent, run, text), name=f"turn-{agent.id}", daemon=True).start()
+
+    def _turn_loop(self, agent: Agent, run: _Run, text: str | None) -> None:
+        while text is not None:
+            stop_reason = ""
+            try:
+                assert run.client is not None
+                result = run.client.request(
+                    "session/prompt",
+                    {"sessionId": agent.session_id, "prompt": [{"type": "text", "text": text}]},
+                    timeout=None,
+                ) or {}
+                stop_reason = str(result.get("stopReason", ""))
+            except ACPError as exc:
+                if run.stopping:
+                    return
+                if exc.code == -32000 and not (run.client and run.client.alive):
+                    self._mark_error(agent, run, exc.message)
+                    return
+                with self._lock:
+                    agent.error = exc.message
+                    self._add_item(agent, "system", text=f"Error: {exc.message}")
+            with self._lock:
+                if run.stopping:
+                    return
+                if stop_reason == "cancelled":
+                    self._add_item(agent, "system", text="Turn cancelled.")
+                text = agent.queue.pop(0) if agent.queue else None
+                if text is None:
+                    run.turn_active = False
+                    self._touch(agent)
+                else:
+                    self._begin_turn(agent, run, text)
+
+    def cancel_turn(self, agent_id: str) -> Agent:
+        """Stop the current turn (queued messages are dropped too)."""
+        agent = self.get(agent_id)
+        with self._lock:
+            run = self._runs.get(agent_id)
+            if run is None or not run.turn_active:
+                return agent
+            run.cancelled = True
+            agent.queue.clear()
+            self._touch(agent)
+            client, session_id = run.client, agent.session_id
+        self.broker.cancel_agent_requests(agent_id)
+        if client is not None:
+            try:
+                client.notify("session/cancel", {"sessionId": session_id})
+            except ACPError:
+                pass
+        return agent
+
+    # ---- access ---------------------------------------------------------------------------
+    def set_access(self, agent_id: str, tools: Any = None, dirs: Any = None, approval_mode: Any = None) -> Agent:
+        agent = self.get(agent_id)
+        with self._lock:
+            before = list(agent.access.tools)
+            agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode)
+            changed = before != agent.access.tools
+            self._touch(agent)
+        self._save()
+        if changed and self.on_tools_changed:
+            self.on_tools_changed(agent_id)
+        return agent
+
+    # ---- gate 1: decisions --------------------------------------------------------------------
+    def _host_tool_name(self, tool_name: str) -> str | None:
+        for prefix in _HOST_TOOL_PREFIXES:
+            if tool_name.startswith(prefix):
+                return tool_name[len(prefix):]
+        return None
+
+    def _precheck(
+        self, agent: Agent, tool_name: str, tool_input: dict[str, Any], kind: str, extra_paths: list[str] | None = None
+    ) -> tuple[str, str] | None:
+        """Decisions the policy makes by itself (host tool grants, folder access). None = ask the broker."""
+        remainder = self._host_tool_name(tool_name)
+        if remainder is not None and self.toolbox is not None:
+            entry = self.toolbox.resolve(remainder)
+            if entry is None or not agent.access.tool_granted(entry["name"]):
+                decision = (DENY, "Host tool is not granted to this agent")
+            elif agent.access.approval_mode == "deny_all":
+                decision = (DENY, "Approval mode is deny_all")
+            else:
+                decision = (ALLOW, f"Granted host tool {entry['name']}")
+        else:
+            reason = check_paths(agent.access, tool_name, tool_input, agent.cwd, kind, extra_paths)
+            if reason:
+                decision = (DENY, reason)
+            elif (
+                guess_kind(tool_name, kind) in ("read", "search")
+                and (extract_paths(tool_name, tool_input) or extra_paths)
+                and agent.access.approval_mode != "deny_all"
+            ):
+                # A granted folder is itself the permission to read it (FluentOS tier 0: read-only, auto-approved).
+                decision = (ALLOW, "Read inside a folder granted to this agent")
+            else:
+                return None
+        self.broker.record(agent.id, tool_name, tool_input, decision[0], decision[1], auto=True)
+        return decision
+
+    def hook_decision(self, agent_id: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Answer a PreToolUse hook right away: allow, deny or ask (never blocks on a human)."""
+        agent = self.authorize(agent_id, token)
+        if agent is None:
+            raise PermissionError("unknown agent or bad token")
+        call = self.backends[agent.backend].parse_hook(body)
+        kind = guess_kind(call.tool_name)
+        decided = self._precheck(agent, call.tool_name, call.tool_input, kind)
+        if decided is None:
+            decided = self.broker.evaluate_and_record(
+                call.tool_name, call.tool_input, agent.id, kind=kind, mode=agent.access.approval_mode
+            )
+        return self.backends[agent.backend].format_hook_response(*decided)
+
+    def _permission(self, agent: Agent, run: _Run, params: dict[str, Any]) -> dict[str, Any]:
+        """session/request_permission: block until policy, a rule or a human decides."""
+        call = params.get("toolCall") or {}
+        options = params.get("options") or []
+        meta = (call.get("_meta") or {}).get("claudeCode") or {}
+        # Claude puts the tool name in _meta; Antigravity sends it as a top-level `name` (its title is prose).
+        tool_name = str(meta.get("toolName") or call.get("name") or call.get("title") or call.get("kind") or "tool")
+        raw = call.get("rawInput") if call.get("rawInput") is not None else call.get("args")
+        tool_input = raw if isinstance(raw, dict) else ({"value": raw} if raw is not None else {})
+        kind = str(call.get("kind") or "")
+        title = str(call.get("title") or tool_name)
+        locations = call.get("locations") or []
+        paths = [str(loc.get("path")) for loc in locations if isinstance(loc, dict) and loc.get("path")]
+
+        note = ""
+        decided = self._precheck(agent, tool_name, tool_input, kind, paths)
+        if decided is not None:
+            decision, reason = decided
+        else:
+            decision, reason, note = self.broker.request_detailed(
+                tool_name, tool_input, agent.id, agent.cwd, agent_name=agent.name, title=title, kind=kind,
+                locations=locations, mode=agent.access.approval_mode,
+            )
+        if run.cancelled or run.stopping:
+            return {"outcome": {"outcome": "cancelled"}}
+        option = self._option_for(options, ALLOW if decision == ALLOW else DENY)
+        if option is None:
+            return {"outcome": {"outcome": "cancelled"}}
+        if decision == DENY and note:
+            self._queue_note(agent, run, title, note)
+        return {"outcome": {"outcome": "selected", "optionId": option}}
+
+    @staticmethod
+    def _option_for(options: list[dict[str, Any]], decision: str) -> str | None:
+        wanted = _ALLOW_KINDS if decision == ALLOW else _REJECT_KINDS
+        for kind in wanted:
+            for opt in options:
+                if opt.get("kind") == kind and opt.get("optionId"):
+                    return str(opt["optionId"])
+        return None
+
+    def _queue_note(self, agent: Agent, run: _Run, title: str, note: str) -> None:
+        """A deny with instructions becomes the agent's next user message so it can re-plan."""
+        text = f"The user denied the tool call \"{title}\" and says: {note}"
+        with self._lock:
+            agent.queue.append(text)
+            self._touch(agent)
+
+    # ---- ACP fs ------------------------------------------------------------------------------------
+    def _fs_path(self, agent: Agent, params: dict[str, Any], kind: str) -> str:
+        path = str(params.get("path", ""))
+        if not path:
+            raise ACPError(-32602, "path is required")
+        reason = check_paths(agent.access, f"fs/{kind}", {"path": path}, agent.cwd, kind="read" if kind == "read" else "edit")
+        if reason:
+            raise ACPError(-32602, reason)
+        return path if os.path.isabs(path) else os.path.join(agent.cwd, path)
+
+    def _fs_read(self, agent: Agent, params: dict[str, Any]) -> dict[str, Any]:
+        path = self._fs_path(agent, params, "read")
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError as exc:
+            raise ACPError(-32002, f"File not found: {path}") from exc
+        line, limit = params.get("line"), params.get("limit")
+        if line or limit:
+            lines = text.splitlines(keepends=True)
+            start = max(int(line or 1) - 1, 0)
+            text = "".join(lines[start:start + int(limit)] if limit else lines[start:])
+        return {"content": text}
+
+    def _fs_write(self, agent: Agent, params: dict[str, Any]) -> None:
+        path = self._fs_path(agent, params, "write")
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(str(params.get("content", "")), encoding="utf-8")
+        return None
+
+    # ---- broker events -------------------------------------------------------------------------------
+    def _on_broker_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "changed":
+            self.bump()
+            return
+        if kind == "approval":
+            approval = event["approval"]
+            with self._lock:
+                agent, run = self._agents.get(approval["agent_id"]), self._runs.get(approval["agent_id"])
+                if agent is not None and run is not None:
+                    run.pending[approval["id"]] = approval["title"]
+                    self._pending_owner[approval["id"]] = agent.id
+                    self._touch(agent)
+        elif kind == "approval_resolved":
+            with self._lock:
+                owner = self._pending_owner.pop(event["id"], None)
+                agent, run = self._agents.get(owner or ""), self._runs.get(owner or "")
+                if run is not None:
+                    run.pending.pop(event["id"], None)
+                if agent is not None:
+                    self._touch(agent)
+        else:
+            return
+        self._emit(event)

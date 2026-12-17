@@ -31,6 +31,7 @@ A lightweight Python app that hosts MCP servers as plugins.
   - `list_tasks`
   - `cancel_task`
   - `get_approval_ui_url`
+- Agents plugin (`mcp_host.plugins.agents`), see [Agents plugin](#agents-plugin) below.
 - CLI commands:
   - `version`
   - `plugins`
@@ -299,6 +300,16 @@ The control panel allows you to:
 * Enable or disable individual plugins and tools in real-time. Disabled tools are automatically filtered out from `tools/list` client requests and blocked during invocation.
 * View real-time call counts for each plugin and tool.
 * Inspect JSON Schemas for each capability directly.
+
+## Agents plugin
+
+`mcp_host.plugins.agents` generalizes `claude_code` into long-lived coding agents (Claude Code and Google Antigravity) driven over the Agent Client Protocol. The UI is at **http://127.0.0.1:8000/plugins/agents/** (needs `serve-http`, or `serve --web`). You can create, stop and chat with agents there, see what each one is doing, approve tool calls, and set per agent which host MCP tools and folders (read or read-write) it may use, before or while it runs.
+
+Tools: `list_backends`, `create_agent`, `list_agents`, `get_agent`, `send_message`, `cancel_turn`, `stop_agent`, `start_agent`, `delete_agent`, `set_agent_access`, `get_ui_url`. None of them approves anything; that stays in the web UI.
+
+Backends: `claude` uses `claude-agent-acp` (or `npx -y @agentclientprotocol/claude-agent-acp`; override with `AGENTS_CLAUDE_ACP_CMD`), `antigravity` uses `agy acp` (override with `AGENTS_AGY_CMD`). Agent configs persist to `.settings/agents.json`, approval rules to `.settings/agents_rules.json`.
+
+Design, data shapes and the web API: [docs/agents-plugin.md](docs/agents-plugin.md).
 
 ## Claude Code plugin with tool approvals (`claude_code`)
 

@@ -22,7 +22,7 @@ class ClaudeCodePlugin(Plugin):
     name = "claude_code"
     description = (
         "Delegate a task to Claude Code (runs `claude -p` on your Claude login). Every tool call Claude "
-        "makes goes through a local approval UI with saved allow/deny rules."
+        "makes goes through a local approval UI with saved allow/deny rules. Superseded by the `agents` plugin."
     )
 
     def __init__(

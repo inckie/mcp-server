@@ -34,6 +34,8 @@ class HostWebApp:
 
     def dispatch(self, req: WebRequest) -> None:
         try:
+            if req.method == "POST":
+                req.body()  # read it up front: refusing a request unread resets the client's connection
             self._route(req)
         except ValueError as e:
             self._fail(req, HTTPStatus.BAD_REQUEST, e)
