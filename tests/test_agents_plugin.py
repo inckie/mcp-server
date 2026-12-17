@@ -766,7 +766,7 @@ def test_backend_options_probe_filters_caches_and_persists(env) -> None:
 
 def test_backend_probe_failure_is_reported(env) -> None:
     broken = AgentsPlugin(rules_path=env.tmp / "r3.json", state_root=env.tmp / "s3", config_path=env.tmp / "a3.json",
-                          options_path=None, backends={"claude": ClaudeBackend([sys.executable, "-c", "raise SystemExit(1)"])})
+                          options_path=env.tmp / "no-options.json", backends={"claude": ClaudeBackend([sys.executable, "-c", "raise SystemExit(1)"])})
     res = broken.manager.backend_options("claude")
     assert res["config_options"] == [] and res["error"]
     broken.close()
