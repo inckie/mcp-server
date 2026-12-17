@@ -15,8 +15,8 @@ _STYLE = r"""
   header.cc-head { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--border); }
   header.cc-head h1 { font-size:16px; margin:0; }
   header .spacer { flex:1; }
-  button.allow { background:rgba(61,220,132,.15); border-color:var(--green); color:var(--green); }
-  button.deny { background:rgba(255,107,107,.12); border-color:var(--red); color:var(--red); }
+  button.allow { background:var(--green-soft); border-color:var(--green); color:var(--green); }
+  button.deny { background:var(--red-soft); border-color:var(--red); color:var(--red); }
   main { display:grid; grid-template-columns: 1.4fr 1fr; gap:16px; padding:16px 20px; }
   section h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
   .req { border:1px solid var(--amber); border-radius:8px; padding:12px; margin-bottom:12px; }

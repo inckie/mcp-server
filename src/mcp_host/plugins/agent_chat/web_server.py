@@ -28,8 +28,8 @@ _STYLE = r"""
       font-weight: 700;
       font-size: 15px;
     }
-    .brand .pill { font-weight: 600; border: 0; background: rgba(61, 220, 132, 0.15); color: var(--green); }
-    .brand .pill.offline { background: rgba(245, 185, 66, 0.16); color: var(--amber); }
+    .brand .pill { font-weight: 600; border: 0; background: var(--green-soft); color: var(--green); }
+    .brand .pill.offline { background: var(--amber-soft); color: var(--amber); }
     .side-section { padding: 12px 12px 6px; overflow-y: auto; }
     .side-title {
       font-size: 11px;
@@ -52,11 +52,11 @@ _STYLE = r"""
       font-size: 14px;
       margin-bottom: 2px;
     }
-    .ch-item:hover { background: rgba(255,255,255,0.04); color: var(--text); }
-    .ch-item.active { background: var(--accent-soft); color: #fff; font-weight: 600; }
+    .ch-item:hover { background: var(--hover); color: var(--text); }
+    .ch-item.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
     .badge {
       background: var(--accent);
-      color: #fff;
+      color: var(--on-accent);
       font-size: 11px;
       border-radius: 999px;
       padding: 1px 6px;
@@ -75,9 +75,9 @@ _STYLE = r"""
       border-radius: 6px;
       cursor: pointer;
       margin-bottom: 4px;
-      background: rgba(255,255,255,0.02);
+      background: var(--hover);
     }
-    .member-row:hover { background: rgba(255,255,255,0.06); }
+    .member-row:hover { background: var(--hover-strong); }
     .member-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
     .dot.listening { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
@@ -129,7 +129,7 @@ _STYLE = r"""
     .sender.human { color: var(--green); }
     .msg-id { font-family: monospace; color: var(--muted); }
     .reply-tag {
-      background: rgba(255,255,255,0.06);
+      background: var(--hover-strong);
       padding: 1px 6px;
       border-radius: 4px;
       font-size: 11px;
@@ -142,7 +142,7 @@ _STYLE = r"""
     }
     .mention {
       background: var(--accent-soft);
-      color: #9ec2ff;
+      color: var(--mention);
       padding: 0 4px;
       border-radius: 4px;
       font-weight: 600;
@@ -161,7 +161,7 @@ _STYLE = r"""
       justify-content: space-between;
       font-size: 12px;
       color: var(--amber);
-      background: rgba(245, 185, 66, 0.12);
+      background: var(--amber-soft);
       padding: 4px 10px;
       border-radius: 6px;
     }

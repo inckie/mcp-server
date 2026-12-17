@@ -26,6 +26,41 @@
   }
   window.MCPHost = { esc: esc, api: api, toast: toast };
 
+  var KEY = "mcp-host-theme";
+  var MODES = ["system", "light", "dark"];
+  var LABELS = { system: "\u25D0 Auto", light: "\u2600 Light", dark: "\u263E Dark" };
+  var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  function getMode() {
+    var m = null;
+    try { m = localStorage.getItem(KEY); } catch (e) {}
+    return MODES.indexOf(m) >= 0 ? m : "system";
+  }
+  function applyTheme() {
+    var m = getMode();
+    var light = m === "light" || (m === "system" && mq && mq.matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+    var b = document.getElementById("host-theme");
+    if (b) {
+      var next = MODES[(MODES.indexOf(m) + 1) % MODES.length];
+      b.textContent = LABELS[m];
+      b.title = "Theme: " + LABELS[m].slice(2) + " (click for " + LABELS[next].slice(2) + ")";
+    }
+  }
+  var tbtn = document.getElementById("host-theme");
+  if (tbtn) {
+    tbtn.addEventListener("click", function () {
+      var next = MODES[(MODES.indexOf(getMode()) + 1) % MODES.length];
+      try { localStorage.setItem(KEY, next); } catch (e) {}
+      applyTheme();
+    });
+  }
+  if (mq) {
+    var onChange = function () { if (getMode() === "system") applyTheme(); };
+    if (mq.addEventListener) mq.addEventListener("change", onChange); else if (mq.addListener) mq.addListener(onChange);
+  }
+  window.addEventListener("storage", function (e) { if (e.key === KEY) applyTheme(); });
+  applyTheme();
+
   var box = document.getElementById("host-nav-links");
   if (box) {
     api("/api/web-uis").then(function (d) {

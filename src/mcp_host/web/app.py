@@ -238,7 +238,7 @@ _DASH_CSS = """
 .col-head h2{margin:0;font-size:13px;flex:1;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .list{overflow:auto;flex:1;padding:4px}
 .row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;border:1px solid transparent}
-.row:hover{background:rgba(255,255,255,.04)}
+.row:hover{background:var(--hover)}
 .row.sel{background:var(--accent-soft);border-color:var(--accent)}
 .row .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .calls{color:var(--muted);font-size:12px;min-width:2ch;text-align:right}

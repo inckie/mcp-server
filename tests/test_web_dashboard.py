@@ -130,3 +130,16 @@ def test_mcp_still_works_on_same_port(web_host) -> None:
         assert any("ping" in n for n in names)
         assert fetch(base + "/health")[1] == b"ok"
         assert fetch(base + "/")[0] == 200
+
+
+def test_theme_toggle_and_light_palette():
+    from importlib import resources
+
+    from mcp_host.web import render_page
+
+    html = render_page("T", "<p>x</p>")
+    assert 'id="host-theme"' in html
+    assert "mcp-host-theme" in html.split("</head>")[0]
+    assert "dataset.theme" in html.split("</head>")[0]
+    css = (resources.files("mcp_host.web") / "static" / "host.css").read_text()
+    assert ':root[data-theme="light"]' in css
