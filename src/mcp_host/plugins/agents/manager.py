@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from mcp_host.plugins.agents.acp_client import ACPClient, ACPError
 from mcp_host.plugins.agents.approvals import ALLOW, DENY, ApprovalBroker
-from mcp_host.plugins.agents.backends import MCP_SERVER_NAME, TOKEN_ENV, Backend
+from mcp_host.plugins.agents.backends import MCP_SERVER_NAME, TOKEN_ENV, Backend, probe_config_options, selectable_options
 from mcp_host.plugins.agents.policy import AccessPolicy, check_paths, extract_paths, guess_kind
 
 MAX_TRANSCRIPT = 500
@@ -31,7 +31,8 @@ class Agent:
     name: str
     backend: str
     cwd: str
-    model: str = ""
+    config: dict[str, str] = field(default_factory=dict)  # ACP config option id -> chosen value ("model", "thought_level", ...)
+    config_options: list[dict[str, Any]] = field(default_factory=list)  # live options reported by the agent
     status: str = "stopped"  # starting | idle | working | waiting_approval | stopped | error
     task: str = ""
     status_line: str = ""
@@ -47,8 +48,13 @@ class Agent:
     pending_count: int = 0
     seq: int = 0  # last transcript item id handed out
 
+    @property
+    def model(self) -> str:
+        return self.config.get("model", "")
+
     def summary(self) -> dict[str, Any]:
         return {
+            "config": dict(self.config), "config_options": copy.deepcopy(selectable_options(self.config_options)),
             "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model,
             "status": self.status, "task": self.task, "status_line": self.status_line, "title": self.title,
             "session_id": self.session_id, "created_at": self.created_at, "updated_at": self.updated_at,
@@ -64,7 +70,7 @@ class Agent:
 
     def persisted(self) -> dict[str, Any]:
         return {
-            "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model,
+            "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model, "config": dict(self.config),
             "title": self.title, "created_at": self.created_at, "access": self.access.to_dict(),
         }
 
@@ -100,12 +106,16 @@ class AgentManager:
         web_url: Callable[[], str],
         state_root: str | Path,
         config_path: str | Path | None = None,
+        options_path: str | Path | None = None,
     ) -> None:
         self.broker = broker
         self.backends = backends
         self._web_url = web_url
         self._state_root = Path(state_root)
         self._config_path = Path(config_path) if config_path else None
+        self._options_path = Path(options_path) if options_path else None
+        self._options: dict[str, dict[str, Any]] = {}  # backend id -> {config_options, probed_at, error}
+        self._options_locks: dict[str, threading.Lock] = {}
         self.toolbox: Any = None  # HostToolbox, set by the plugin
         self.on_tools_changed: Callable[[str | None], None] | None = None
         self.on_agent_closed: Callable[[str], None] | None = None
@@ -120,6 +130,7 @@ class AgentManager:
         self._subscribers: list[queue.Queue] = []
         self._backend_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
         self._load()
+        self._load_options()
         broker.add_listener(self._on_broker_event)
 
     # ---- persistence ------------------------------------------------------------
@@ -132,9 +143,12 @@ class AgentManager:
             return
         for raw in data.get("agents", []):
             try:
+                config = {str(k): str(v) for k, v in (raw.get("config") or {}).items()}
+                if raw.get("model") and "model" not in config:
+                    config["model"] = str(raw["model"])  # configs saved before generic options
                 agent = Agent(
                     id=raw["id"], name=raw["name"], backend=raw["backend"], cwd=raw["cwd"],
-                    model=raw.get("model", ""), title=raw.get("title", ""),
+                    config=config, title=raw.get("title", ""),
                     created_at=raw.get("created_at", time.time()), access=AccessPolicy.from_dict(raw.get("access")),
                 )
             except (KeyError, ValueError):
@@ -151,6 +165,70 @@ class AgentManager:
         tmp = self._config_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp, self._config_path)
+
+    # ---- backend options (model, thinking level) cache ---------------------------------------
+    def _load_options(self) -> None:
+        if not self._options_path or not self._options_path.exists():
+            return
+        try:
+            data = json.loads(self._options_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for backend, entry in (data if isinstance(data, dict) else {}).items():
+            if isinstance(entry, dict) and isinstance(entry.get("config_options"), list):
+                self._options[backend] = {"config_options": entry["config_options"],
+                                          "probed_at": entry.get("probed_at", 0.0), "error": ""}
+
+    def _save_options(self) -> None:
+        if not self._options_path:
+            return
+        with self._lock:
+            payload = {b: {"config_options": e["config_options"], "probed_at": e["probed_at"]}
+                       for b, e in self._options.items() if e["config_options"]}
+        try:
+            self._options_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._options_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, self._options_path)
+        except OSError:
+            pass
+
+    def _remember_options(self, backend: str, config_options: Any) -> None:
+        """Refresh the cache from a real session/new (free, no probe needed)."""
+        options = selectable_options(config_options)
+        if not options:
+            return
+        with self._lock:
+            old = self._options.get(backend)
+            if old is not None and old["config_options"] == options and not old["error"]:
+                return
+            self._options[backend] = {"config_options": options, "probed_at": time.time(), "error": ""}
+        self._save_options()
+
+    def backend_options(self, backend: str, refresh: bool = False) -> dict[str, Any]:
+        """Selectable options of a backend; probes lazily (blocks) when not cached or when refresh is set."""
+        if backend not in self.backends:
+            raise KeyError(f"Unknown backend '{backend}'")
+        with self._lock:
+            lock = self._options_locks.setdefault(backend, threading.Lock())
+        with lock:
+            with self._lock:
+                entry = self._options.get(backend)
+            fresh = entry is not None and (not entry["error"] or time.time() - entry["probed_at"] < 60)
+            if entry is None or refresh or not fresh:
+                try:
+                    options = selectable_options(probe_config_options(self.backends[backend]))
+                    entry = {"config_options": options, "probed_at": time.time(), "error": ""}
+                    if not options:
+                        entry["error"] = "The agent reported no model options."
+                except Exception as exc:  # noqa: BLE001
+                    old = entry["config_options"] if entry else []
+                    entry = {"config_options": old, "probed_at": time.time(), "error": f"{type(exc).__name__}: {exc}"}
+                with self._lock:
+                    self._options[backend] = entry
+                self._save_options()
+        return {"backend": backend, "config_options": copy.deepcopy(entry["config_options"]),
+                "probed_at": entry["probed_at"], "error": entry["error"]}
 
     # ---- change tracking ----------------------------------------------------------
     @property
@@ -267,6 +345,8 @@ class AgentManager:
                 self._on_plan(agent, update.get("entries") or [])
             elif kind == "usage_update":
                 agent.usage = {"used": update.get("used"), "size": update.get("size")}
+            elif kind == "config_option_update":
+                self._store_options(agent, update.get("configOptions"))
             elif kind == "session_info_update":
                 if update.get("title"):
                     agent.title = str(update["title"])
@@ -369,19 +449,23 @@ class AgentManager:
         approval_mode: str = "ask",
         prompt: str = "",
         start: bool = True,
+        config: Any = None,
     ) -> Agent:
         if backend not in self.backends:
             raise ValueError(f"Unknown backend '{backend}'. Available: {sorted(self.backends)}")
         workdir = os.path.abspath(cwd or os.getcwd())
         if not os.path.isdir(workdir):
             raise ValueError(f"cwd does not exist: {workdir}")
+        chosen = {str(k): str(v) for k, v in (config or {}).items() if v not in (None, "")}
+        if model and "model" not in chosen:
+            chosen["model"] = str(model)
         access = AccessPolicy()
         access.update(tools=tools or [], dirs=dirs or [], approval_mode=approval_mode or "ask")
         if start:
             self._base_url()
         agent_id = uuid.uuid4().hex[:8]
         agent = Agent(id=agent_id, name=(name or "").strip() or f"{backend}-{agent_id[:4]}", backend=backend,
-                      cwd=workdir, model=model or "", access=access)
+                      cwd=workdir, config=chosen, access=access)
         if prompt.strip():
             agent.queue.append(prompt)
         with self._lock:
@@ -444,12 +528,16 @@ class AgentManager:
             }, timeout=90)
             result = client.request(
                 "session/new",
-                backend.session_params(agent.cwd, mcp_url, run.token, state_dir, extra_dirs, agent.model),
+                backend.session_params(agent.cwd, mcp_url, run.token, state_dir, extra_dirs),
                 timeout=90,
             ) or {}
             session_id = str(result.get("sessionId", ""))
             if not session_id:
                 raise ACPError(-32603, "agent did not return a sessionId")
+            with self._lock:
+                agent.config_options = list(result.get("configOptions") or [])
+            self._remember_options(agent.backend, agent.config_options)
+            self._apply_config(agent, run, client, session_id)
         except Exception as exc:  # noqa: BLE001
             self._mark_error(agent, run, f"{type(exc).__name__}: {exc}")
             return
@@ -465,6 +553,57 @@ class AgentManager:
                 self._touch(agent)
         if first is not None:
             self._spawn_turns(agent, run, first)
+
+    def _apply_config(self, agent: Agent, run: _Run, client: ACPClient, session_id: str) -> None:
+        """Set every configured option the agent does not already have (model, thinking level, ...)."""
+        with self._lock:
+            known = {str(o.get("id")): o for o in agent.config_options if isinstance(o, dict)}
+            wanted = [(k, v) for k, v in agent.config.items() if k in known and str(known[k].get("currentValue")) != v]
+        for config_id, value in wanted:
+            try:
+                result = client.request("session/set_config_option",
+                                        {"sessionId": session_id, "configId": config_id, "value": value}, timeout=30) or {}
+            except ACPError as exc:
+                with self._lock:
+                    self._add_item(agent, "system", text=f"Could not set {config_id} to {value}: {exc.message}")
+                continue
+            with self._lock:
+                self._store_options(agent, result.get("configOptions"), config_id, value)
+
+    def _store_options(self, agent: Agent, config_options: Any, config_id: str = "", value: str = "") -> None:
+        if isinstance(config_options, list) and config_options:
+            agent.config_options = list(config_options)
+        elif config_id:
+            for opt in agent.config_options:
+                if isinstance(opt, dict) and opt.get("id") == config_id:
+                    opt["currentValue"] = value
+
+    def set_config(self, agent_id: str, config_id: str, value: str) -> Agent:
+        """Choose a session option (model, thinking level...). Applied live when the agent runs; always saved."""
+        config_id, value = str(config_id or "").strip(), str(value if value is not None else "")
+        if not config_id:
+            raise ValueError("config_id is required")
+        agent = self.get(agent_id)
+        with self._lock:
+            run = self._runs.get(agent_id)
+            live = run is not None and run.client is not None and bool(agent.session_id) and agent.status in _LIVE
+            client, session_id = (run.client, agent.session_id) if live and run else (None, "")
+        if client is not None:
+            try:
+                result = client.request("session/set_config_option",
+                                        {"sessionId": session_id, "configId": config_id, "value": value}, timeout=30) or {}
+            except ACPError as exc:
+                raise ValueError(f"Agent rejected {config_id}={value}: {exc.message}") from exc
+            with self._lock:
+                self._store_options(agent, result.get("configOptions"), config_id, value)
+        with self._lock:
+            if value:
+                agent.config[config_id] = value
+            else:
+                agent.config.pop(config_id, None)
+            self._touch(agent)
+        self._save()
+        return agent
 
     def _on_notification(self, agent: Agent, run: _Run, method: str, params: dict[str, Any]) -> None:
         if method == "session/update" and isinstance(params.get("update"), dict):

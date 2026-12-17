@@ -12,7 +12,7 @@ from mcp_host.plugins.agents.mcp_endpoint import AgentMCPEndpoint
 from mcp_host.plugins.agents.web_ui import render_agents_page
 from mcp_host.web import WebRequest
 
-_CREATE_FIELDS = ("backend", "name", "cwd", "model", "tools", "dirs", "approval_mode", "prompt")
+_CREATE_FIELDS = ("backend", "name", "cwd", "model", "tools", "dirs", "approval_mode", "prompt", "config")
 
 
 class AgentsWeb:
@@ -76,6 +76,8 @@ class AgentsWeb:
         elif len(parts) == 3 and parts[:2] == ["api", "agents"]:
             limit = int(req.arg("transcript", "200") or 200)
             req.send_json(HTTPStatus.OK, m.detail(parts[2], limit))
+        elif len(parts) == 4 and parts[:2] == ["api", "backends"] and parts[3] == "options":
+            req.send_json(HTTPStatus.OK, m.backend_options(parts[2]))
         elif parts == ["api", "events"]:
             req.stream_events(self._events())
         elif len(parts) == 2 and parts[0] == "mcp":
@@ -102,6 +104,8 @@ class AgentsWeb:
         if route == "api/agents":
             agent = m.create(**{k: body[k] for k in _CREATE_FIELDS if k in body})
             result: Any = m.summary(agent.id)
+        elif len(parts) == 5 and parts[:2] == ["api", "backends"] and parts[3:] == ["options", "refresh"]:
+            result = m.backend_options(parts[2], refresh=True)
         elif len(parts) == 4 and parts[:2] == ["api", "agents"]:
             result = self._agent_action(parts[2], parts[3], body)
         elif route == "api/decide":
@@ -140,6 +144,8 @@ class AgentsWeb:
             m.start(agent_id)
         elif action == "access":
             m.set_access(agent_id, body.get("tools"), body.get("dirs"), body.get("approval_mode"))
+        elif action == "config":
+            m.set_config(agent_id, str(body.get("configId", "")), str(body.get("value", "")))
         elif action == "delete":
             m.delete(agent_id)
             return {"deleted": True, "id": agent_id}

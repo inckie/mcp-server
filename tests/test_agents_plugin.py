@@ -27,6 +27,22 @@ out_lock = threading.Lock()
 waiters = {}
 cancel = threading.Event()
 state = {"next": 1000, "new": {}}
+CFG = [
+    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+     "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus", "description": "big"}]},
+    {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "medium",
+     "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+    {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "ask",
+     "options": [{"value": "ask", "name": "Ask"}, {"value": "plan", "name": "Plan"}]},
+]
+def set_cfg(cid, value):
+    for o in CFG:
+        if o["id"] == cid:
+            if value not in [v["value"] for v in o["options"]]:
+                return False
+            o["currentValue"] = value
+            return True
+    return False
 
 def send(msg):
     with out_lock:
@@ -94,6 +110,10 @@ def run_prompt(rid, text):
         else:
             r = call("fs/write_text_file", {"sessionId": "s1", "path": arg, "content": "written"})
             chunk("fs:ok" if "result" in r else "fs:ERR:" + r["error"]["message"])
+    elif cmd == "cfgupdate":
+        set_cfg("model", arg)
+        update({"sessionUpdate": "config_option_update", "configOptions": CFG})
+        chunk("cfg changed")
     elif cmd == "mcp":
         srv = state["new"]["mcpServers"][0]
         headers = {h["name"]: h["value"] for h in srv["headers"]}
@@ -113,7 +133,17 @@ for line in sys.stdin:
             state["new"] = msg["params"]
             with open(os.environ["FAKE_ACP_LOG"], "w") as fh:
                 json.dump({"argv": sys.argv[1:], "params": msg["params"], "token": bool(os.environ.get("MCP_HOST_APPROVAL_TOKEN"))}, fh)
-            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "s1"}})
+            with open(os.environ["FAKE_ACP_LOG"] + ".n", "a") as fh:
+                fh.write("x")
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "s1", "configOptions": CFG}})
+        elif m == "session/set_config_option":
+            p = msg["params"]
+            with open(os.environ["FAKE_ACP_LOG"] + ".set", "a") as fh:
+                fh.write(json.dumps([p["configId"], p["value"]]) + "\n")
+            if set_cfg(p["configId"], p["value"]):
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG}})
+            else:
+                send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "bad option"}})
         elif m == "session/prompt":
             t = "".join(p.get("text", "") for p in msg["params"]["prompt"])
             threading.Thread(target=run_prompt, args=(msg["id"], t), daemon=True).start()
@@ -192,7 +222,7 @@ def env(tmp_path: Path, web_host, monkeypatch):
     e.config = tmp_path / "agents.json"
     e.plugin = AgentsPlugin(
         rules_path=tmp_path / "rules.json", approval_timeout=10, state_root=tmp_path / "state",
-        config_path=e.config, backends={"claude": ClaudeBackend(cmd), "antigravity": AntigravityBackend(cmd)},
+        config_path=e.config, options_path=e.tmp / "options.json", backends={"claude": ClaudeBackend(cmd), "antigravity": AntigravityBackend(cmd)},
     )
     e.host = MCPHost(version="0.1.0", settings_path=None)
     e.host.register_plugin(DemoPlugin())
@@ -564,10 +594,11 @@ def test_configs_persist_and_reload_stopped(env) -> None:
     env.m.send_message(agent.id, "hello")
     wait_for(lambda: agent.title == "Greeting" and agent.status == "idle", what="title")
     saved = json.loads(env.config.read_text())["agents"]
-    assert saved[0]["access"]["tools"] == ["demo.echo"] and saved[0]["model"] == "m1" and saved[0]["title"] == "Greeting"
+    assert saved[0]["access"]["tools"] == ["demo.echo"] and saved[0]["model"] == "m1" and saved[0]["config"] == {"model": "m1"} and saved[0]["title"] == "Greeting"
     assert "transcript" not in saved[0] and env.m._runs[agent.id].token not in json.dumps(saved)
 
-    reloaded = AgentsPlugin(rules_path=env.tmp / "r2.json", state_root=env.tmp / "state", config_path=env.config)
+    reloaded = AgentsPlugin(rules_path=env.tmp / "r2.json", state_root=env.tmp / "state", config_path=env.config,
+                             options_path=env.tmp / "options.json")
     (again,) = reloaded.manager.summaries()
     assert again["id"] == agent.id and again["status"] == "stopped" and again["name"] == "bot"
     assert again["access"] == {"tools": ["demo.echo"], "dirs": [{"path": str(env.other), "mode": "rw"}], "approval_mode": "allow_reads"}
@@ -662,7 +693,8 @@ def test_plugin_tools(env) -> None:
     host = env.host
     assert set(host.list_capabilities("agents")) == {
         "list_backends", "create_agent", "list_agents", "get_agent", "send_message", "cancel_turn",
-        "stop_agent", "start_agent", "delete_agent", "set_agent_access", "get_ui_url",
+        "stop_agent", "start_agent", "delete_agent", "set_agent_access", "set_agent_option", "list_backend_options",
+        "get_ui_url",
     }
     assert [b["id"] for b in host.invoke("agents", "list_backends")] == ["claude", "antigravity"]
     assert host.invoke("agents", "get_ui_url")["url"] == env.base + "/"
@@ -693,6 +725,105 @@ def test_plugin_tools(env) -> None:
         host.invoke("agents", "get_agent", agent_id=aid)
     with pytest.raises(ValueError, match="Unknown backend"):
         host.invoke("agents", "create_agent", backend="gpt", name="x", cwd=str(env.work))
+
+
+# ---- session options (model, thinking level) ---------------------------------------------------------------
+
+def _set_log(env) -> list:
+    path = Path(str(env.tmp / "session_new.json") + ".set")
+    return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+
+
+def _spawns(env) -> int:
+    path = Path(str(env.tmp / "session_new.json") + ".n")
+    return len(path.read_text()) if path.exists() else 0
+
+
+def test_backend_options_probe_filters_caches_and_persists(env) -> None:
+    assert _spawns(env) == 0  # nothing probed at startup
+    res = get(f"{env.base}/api/backends/claude/options")
+    assert res["backend"] == "claude" and res["error"] == "" and res["probed_at"] > 0
+    assert [o["id"] for o in res["config_options"]] == ["model", "thought_level"]  # mode is not offered up front
+    assert res["config_options"][0]["options"][1] == {"value": "opus", "name": "Opus", "description": "big"}
+    assert res["config_options"][0]["currentValue"] == "default"
+    assert _spawns(env) == 1
+    assert get(f"{env.base}/api/backends/claude/options")["probed_at"] == res["probed_at"] and _spawns(env) == 1
+    assert json.loads((env.tmp / "options.json").read_text())["claude"]["config_options"][0]["id"] == "model"
+
+    status, again = post(f"{env.base}/api/backends/claude/options/refresh")
+    assert status == 200 and _spawns(env) == 2 and again["probed_at"] >= res["probed_at"]
+    assert get(f"{env.base}/api/backends/antigravity/options")["config_options"] and _spawns(env) == 3
+    with pytest.raises(HTTPError) as err:
+        get(f"{env.base}/api/backends/gpt/options")
+    assert err.value.code == 404
+
+    # a restarted host reads the cache and does not probe again
+    reloaded = AgentsPlugin(rules_path=env.tmp / "r2.json", state_root=env.tmp / "state", config_path=env.config,
+                            options_path=env.tmp / "options.json", backends={"claude": ClaudeBackend([sys.executable, "-c", "raise SystemExit(1)"])})
+    assert reloaded.manager.backend_options("claude")["config_options"][0]["id"] == "model"
+    reloaded.close()
+
+
+def test_backend_probe_failure_is_reported(env) -> None:
+    broken = AgentsPlugin(rules_path=env.tmp / "r3.json", state_root=env.tmp / "s3", config_path=env.tmp / "a3.json",
+                          options_path=None, backends={"claude": ClaudeBackend([sys.executable, "-c", "raise SystemExit(1)"])})
+    res = broken.manager.backend_options("claude")
+    assert res["config_options"] == [] and res["error"]
+    broken.close()
+
+
+def test_real_session_new_refreshes_options_cache(env) -> None:
+    make(env)
+    assert _spawns(env) == 1
+    cached = json.loads((env.tmp / "options.json").read_text())["claude"]
+    assert [o["id"] for o in cached["config_options"]] == ["model", "thought_level"]
+    assert env.m.backend_options("claude")["config_options"] and _spawns(env) == 1  # served from cache, no probe
+
+
+def test_config_applied_at_start_and_exposed(env) -> None:
+    agent = make(env, config={"thought_level": "high"}, model="opus")
+    assert agent.config == {"thought_level": "high", "model": "opus"} and agent.model == "opus"
+    assert sorted(_set_log(env)) == [["model", "opus"], ["thought_level", "high"]]
+    summary = env.m.summary(agent.id)
+    cur = {o["id"]: o["currentValue"] for o in summary["config_options"]}
+    assert cur == {"model": "opus", "thought_level": "high"} and summary["model"] == "opus"
+    assert json.loads((env.tmp / "session_new.json").read_text())["params"].get("_meta", {}).get("claudeCode", {}).get("options", {}).get("model") is None
+    # values equal to the current one are not re-sent; a rejected value is reported but does not fail the agent
+    other = make(env, name="b", config={"thought_level": "medium", "model": "nope"})
+    assert other.status == "idle" and any("Could not set model" in t for t in texts(other, "system"))
+
+
+def test_live_config_change_via_api_tool_and_update_notification(env) -> None:
+    agent = make(env)
+    status, body = post(f"{env.base}/api/agents/{agent.id}/config", {"configId": "model", "value": "opus"})
+    assert status == 200 and body["config"] == {"model": "opus"} and body["model"] == "opus"
+    assert ["model", "opus"] in _set_log(env)
+    assert {o["id"]: o["currentValue"] for o in body["config_options"]}["model"] == "opus"
+    assert json.loads(env.config.read_text())["agents"][0]["config"] == {"model": "opus"}
+
+    out = env.host.invoke("agents", "set_agent_option", agent_id=agent.id, config_id="thought_level", value="low")
+    assert out["config"]["thought_level"] == "low"
+    status, err = post(f"{env.base}/api/agents/{agent.id}/config", {"configId": "model", "value": "bogus"})
+    assert status == 400 and agent.config["model"] == "opus"
+
+    env.m.send_message(agent.id, "cfgupdate default")
+    wait_for(lambda: {o["id"]: o["currentValue"] for o in agent.config_options}["model"] == "default", what="config_option_update")
+    idle(agent)
+
+    env.m.stop(agent.id)
+    assert post(f"{env.base}/api/agents/{agent.id}/config", {"configId": "model", "value": "opus"})[0] == 200
+    assert agent.config["model"] == "opus" and agent.status == "stopped"
+    env.m.start(agent.id)
+    idle(agent)
+    assert {o["id"]: o["currentValue"] for o in agent.config_options}["model"] == "opus"  # saved choice applied on restart
+
+
+def test_legacy_persisted_model_maps_to_config(env) -> None:
+    env.config.write_text(json.dumps({"agents": [{"id": "old1", "name": "old", "backend": "claude", "cwd": str(env.work), "model": "opus"}]}))
+    legacy = AgentsPlugin(rules_path=env.tmp / "r4.json", state_root=env.tmp / "s4", config_path=env.config, options_path=None)
+    (a,) = legacy.manager.summaries()
+    assert a["config"] == {"model": "opus"} and a["model"] == "opus"
+    legacy.close()
 
 
 def test_create_requires_web_server(tmp_path: Path) -> None:

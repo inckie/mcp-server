@@ -33,6 +33,7 @@ class AgentsPlugin(Plugin):
         approval_timeout: float | None = None,
         state_root: str | Path | None = None,
         config_path: str | Path | None = None,
+        options_path: str | Path | None = None,
         backends: dict[str, Backend] | None = None,
     ) -> None:
         settings = _settings_dir()
@@ -46,6 +47,7 @@ class AgentsPlugin(Plugin):
             web_url=lambda: self.web_url,
             state_root=state_root if state_root is not None else settings / "agents",
             config_path=config_path if config_path is not None else settings / "agents.json",
+            options_path=options_path if options_path is not None else settings / "agents_backend_options.json",
         )
         self._host: MCPHost | None = None
         self.endpoint: AgentMCPEndpoint | None = None
@@ -88,6 +90,7 @@ class AgentsPlugin(Plugin):
             dirs: list[dict] = [],
             approval_mode: str = "ask",
             prompt: str = "",
+            config: dict[str, str] = {},
         ) -> dict[str, Any]:
             """Create and start an agent, optionally with a first prompt.
 
@@ -99,8 +102,10 @@ class AgentsPlugin(Plugin):
             dirs: Extra folders as [{"path": ..., "mode": "read" or "rw"}].
             approval_mode: ask, allow_reads, allow_all or deny_all.
             prompt: Optional first message.
+            config: Session options as {config_id: value}, e.g. {"model": "opus", "thought_level": "high"}; the
+                choices come from list_backend_options. "model" above is shorthand for config["model"].
             """
-            agent = manager.create(backend, name, cwd, model, tools, dirs, approval_mode, prompt)
+            agent = manager.create(backend, name, cwd, model, tools, dirs, approval_mode, prompt, config=config or None)
             manager.wait_settled(agent.id, 10.0)
             return self._view(agent.id, 5)
 
@@ -170,6 +175,23 @@ class AgentsPlugin(Plugin):
             """
             return manager.summary(manager.set_access(agent_id, tools, dirs, approval_mode).id)
 
+        def set_agent_option(agent_id: str, config_id: str, value: str) -> dict[str, Any]:
+            """Change a session option (model, thinking level) of an agent; live when it runs, else saved for the next start.
+
+            agent_id: The agent.
+            config_id: Option id from the agent's config_options, e.g. "model" or "thought_level".
+            value: The new value (an option's "value", e.g. "opus").
+            """
+            return manager.summary(manager.set_config(agent_id, config_id, value).id)
+
+        def list_backend_options(backend: str, refresh: bool = False) -> dict[str, Any]:
+            """Models and thinking levels a backend offers (probed once, then cached).
+
+            backend: "claude" or "antigravity".
+            refresh: Probe again instead of using the cache.
+            """
+            return manager.backend_options(backend, refresh)
+
         def get_ui_url() -> dict[str, Any]:
             """URL of the agents web UI, where a human approves tool calls and edits access."""
             url = self.web_url
@@ -183,7 +205,7 @@ class AgentsPlugin(Plugin):
         # Deliberately no tool to approve requests or edit rules: an orchestrating agent must not
         # approve its own children's requests. That only happens in the web UI.
         for fn in (list_backends, create_agent, list_agents, get_agent, send_message, cancel_turn,
-                   stop_agent, start_agent, delete_agent, set_agent_access, get_ui_url):
+                   stop_agent, start_agent, delete_agent, set_agent_access, set_agent_option, list_backend_options, get_ui_url):
             host.register_capability(self.name, fn.__name__, fn)
 
 

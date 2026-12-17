@@ -88,6 +88,16 @@ _STYLE = r"""
   .acc h3 { margin:12px 0 6px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
   .acc .grp { border:1px solid var(--border); border-radius:6px; padding:6px 8px; margin-bottom:6px; }
   .acc .grp .gh { display:flex; align-items:center; gap:6px; font-weight:600; }
+  .acc details.grp > summary { cursor:pointer; display:flex; align-items:center; gap:6px; font-weight:600; list-style:none; }
+  .acc details.grp > summary::-webkit-details-marker { display:none; }
+  .acc details.grp > summary::before { content:"\25B8"; color:var(--muted); width:10px; }
+  .acc details.grp[open] > summary::before { content:"\25BE"; }
+  .acc details.grp > summary .cnt { margin-left:auto; }
+  .acc details.grp[open] > summary { margin-bottom:3px; }
+  .acc .hint { margin:6px 0 4px; }
+  .chat-head select.cfg { padding:1px 4px; font-size:12px; max-width:160px; }
+  #n-opts .optdesc { margin:2px 0 0; }
+  a.refresh { cursor:pointer; margin-left:6px; text-decoration:none; }
   .acc label.t { display:flex; align-items:flex-start; gap:6px; font-size:12px; padding:1px 0 1px 4px; }
   .acc label.t span { overflow-wrap:anywhere; }
   .acc .dir { display:flex; gap:6px; align-items:center; margin-bottom:5px; }
@@ -160,7 +170,7 @@ _BODY = r"""
     <label class="f">Backend</label><select id="n-backend"></select>
     <label class="f">Name</label><input id="n-name" type="text" placeholder="e.g. refactor-bot" />
     <label class="f">Working folder</label><input id="n-cwd" type="text" placeholder="D:\path\to\project" />
-    <label class="f">Model (optional)</label><input id="n-model" type="text" placeholder="default" />
+    <div id="n-opts"></div>
     <label class="f">Initial message (optional)</label><textarea id="n-prompt" rows="3"></textarea>
     <div class="acc" id="n-access"></div>
     <div class="row" style="margin-top:14px"><button class="primary" type="submit" id="n-go">Create agent</button>
@@ -248,7 +258,7 @@ $("list-toggle").addEventListener("click", () => {
 
 /* ---------- selection / transcript ---------- */
 async function select(id) {
-  sel = id; cur = null; items = []; apprSig = "";
+  sel = id; cur = null; items = []; apprSig = ""; headHtml = "";
   try { location.hash = id || ""; } catch (e) {}
   renderAll();
   if (!id) return;
@@ -316,17 +326,27 @@ $("tr").addEventListener("click", (e) => {
 });
 
 /* ---------- header, status bar, composer ---------- */
+let headHtml = "";
 function renderHead() {
   const a = selAgent(), h = $("chat-head");
-  if (!a) { h.innerHTML = '<span class="muted">Select or create an agent.</span>'; return; }
+  if (!a) { headHtml = ""; h.innerHTML = '<span class="muted">Select or create an agent.</span>'; return; }
   const run = isRunning(a);
-  h.innerHTML = `<span class="title">${esc(a.name)}</span><span class="badge">${esc(backendName(a.backend))}</span>${pill(a.status)}
+  const cfg = run ? (a.config_options || []).map(o => `<select class="cfg" data-cfg="${esc(o.id)}" title="${esc(o.name + (o.description ? ": " + o.description : ""))}">` +
+    o.options.map(v => `<option value="${esc(v.value)}" ${String(v.value) === String(o.currentValue) ? "selected" : ""}>${esc(v.name)}</option>`).join("") + "</select>").join("") : "";
+  let html = `<span class="title">${esc(a.name)}</span><span class="badge">${esc(backendName(a.backend))}</span>${pill(a.status)}${cfg}
     <span class="muted ellip grow" title="${esc(a.title)}">${esc(a.title || "")}</span>
     ${a.status === "working" || a.status === "waiting_approval" ? '<button class="sm warn" data-act="cancel">Cancel turn</button>' : ""}
     ${run ? '<button class="sm" data-act="stop">Stop</button>' : '<button class="sm primary" data-act="start">Start</button>'}
     <button class="sm bad" data-act="delete">Delete</button>`;
-  if (a.error) h.innerHTML += `<div class="small" style="flex-basis:100%;color:var(--red)">${esc(a.error)}</div>`;
+  if (a.error) html += `<div class="small" style="flex-basis:100%;color:var(--red)">${esc(a.error)}</div>`;
+  if (html === headHtml) return;   // keep an open dropdown open
+  headHtml = html; h.innerHTML = html;
 }
+$("chat-head").addEventListener("change", async (e) => {
+  const t = e.target, a = selAgent(); if (!t.dataset.cfg || !a) return;
+  try { await api(`api/agents/${encodeURIComponent(a.id)}/config`, { configId: t.dataset.cfg, value: t.value }); MCPHost.toast("Option applied"); }
+  catch (err) { headHtml = ""; renderHead(); }
+});
 $("chat-head").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]"); const a = selAgent(); if (!b || !a) return;
   const act = b.dataset.act, base = `api/agents/${encodeURIComponent(a.id)}/`;
@@ -397,6 +417,7 @@ $("approvals").addEventListener("click", async (e) => {
 });
 
 /* ---------- access editor (shared by the live panel and the new-agent form) ---------- */
+const openGroups = new Set();   // expanded host-tool groups, kept across re-renders
 function makeAccess(box, getModel, getCwd, onChange) {
   function render() {
     const m = getModel(); if (!m) { box.innerHTML = '<div class="muted small">Select an agent.</div>'; return; }
@@ -405,9 +426,12 @@ function makeAccess(box, getModel, getCwd, onChange) {
     (S.host_tools || []).forEach(t => { (byPlugin[t.plugin] = byPlugin[t.plugin] || []).push(t); });
     const has = (n) => m.tools.includes(n);
     const tools = Object.keys(byPlugin).sort().map(p => {
-      const all = has(p + ".*");
-      return `<div class="grp"><label class="gh"><input type="checkbox" data-all="${esc(p)}" ${all ? "checked" : ""}> ${esc(p)} <span class="muted small">all</span></label>` +
-        byPlugin[p].map(t => `<label class="t" title="${esc(t.description)}"><input type="checkbox" data-tool="${esc(t.name)}" ${all || has(t.name) ? "checked" : ""} ${all ? "disabled" : ""}><span>${esc(t.name.slice(p.length + 1) || t.name)}</span></label>`).join("") + "</div>";
+      const all = has(p + ".*"), list = byPlugin[p];
+      const n = list.filter(t => has(t.name)).length;
+      const count = all || (n === list.length && n > 0) ? "all" : `${n}/${list.length}`;
+      return `<details class="grp" data-grp="${esc(p)}" ${openGroups.has(p) ? "open" : ""}>
+        <summary><input type="checkbox" data-all="${esc(p)}" title="Grant every tool of ${esc(p)}" onclick="event.stopPropagation()" ${all ? "checked" : ""}><span>${esc(p)}</span><span class="cnt muted small">${count}</span></summary>` +
+        list.map(t => `<label class="t" title="${esc(t.description)}"><input type="checkbox" data-tool="${esc(t.name)}" ${all || has(t.name) ? "checked" : ""} ${all ? "disabled" : ""}><span>${esc(t.name.slice(p.length + 1) || t.name)}</span></label>`).join("") + "</details>";
     }).join("") || '<div class="muted small">No host tools available.</div>';
     const dirs = m.dirs.map((d, i) => norm(d.path) === norm(cwd) ? "" :
       `<div class="dir"><code title="${esc(d.path)}">${esc(d.path)}</code>
@@ -416,7 +440,9 @@ function makeAccess(box, getModel, getCwd, onChange) {
     box.innerHTML = `
       <h3>Host tools</h3>${tools}
       <h3>Folders</h3>
-      <div class="dir"><code title="${esc(cwd)}">${esc(cwd || "(working folder)")}</code><span class="muted small">working folder \uD83D\uDD12</span></div>
+      <div class="muted small">Working folder (read-write, always granted)</div>
+      <div class="dir"><code title="${esc(cwd)}">${esc(cwd || "(enter the working folder above)")}</code><span>\uD83D\uDD12</span></div>
+      <div class="muted small hint">Extra folders this agent may use</div>
       ${dirs}
       <div class="row"><input type="text" data-newpath placeholder="Add folder path" class="grow" />
         <select data-newmode><option value="read">read</option><option value="rw">read-write</option></select>
@@ -424,6 +450,10 @@ function makeAccess(box, getModel, getCwd, onChange) {
       <h3>Approval mode</h3>
       <select data-approval style="width:100%">${Object.keys(MODE_LABELS).map(k => `<option value="${k}" ${m.approval_mode === k ? "selected" : ""}>${esc(MODE_LABELS[k])}</option>`).join("")}</select>`;
   }
+  box.addEventListener("toggle", (e) => {
+    const d = e.target; if (!d.dataset || !d.dataset.grp) return;
+    d.open ? openGroups.add(d.dataset.grp) : openGroups.delete(d.dataset.grp);
+  }, true);
   box.addEventListener("change", (e) => {
     const m = getModel(); if (!m) return; const t = e.target;
     if (t.dataset.all) {
@@ -434,6 +464,8 @@ function makeAccess(box, getModel, getCwd, onChange) {
     } else if (t.dataset.tool) {
       m.tools = m.tools.filter(x => x !== t.dataset.tool);
       if (t.checked) m.tools.push(t.dataset.tool);
+      const cnt = t.closest("details").querySelector(".cnt"), boxes = [...t.closest("details").querySelectorAll("[data-tool]")];
+      const n = boxes.filter(x => x.checked).length; cnt.textContent = n === boxes.length ? "all" : `${n}/${boxes.length}`;
       onChange("tools");
     } else if (t.dataset.mode != null) {
       m.dirs[+t.dataset.mode].mode = t.value; onChange("dirs");
@@ -503,7 +535,43 @@ $("r-add").addEventListener("click", async () => {
 });
 
 /* ---------- new agent form ---------- */
+function newConfig() {   // options the user changed from the agent's default
+  const c = {};
+  $("n-opts").querySelectorAll("select[data-opt]").forEach(s => { if (s.value !== s.dataset.cur) c[s.dataset.opt] = s.value; });
+  return c;
+}
 let newModel = { tools: [], dirs: [], approval_mode: "ask" };
+async function loadNewOptions(refresh) {
+  const b = $("n-backend").value, box = $("n-opts");
+  if (!b) { box.innerHTML = ""; return; }
+  box.innerHTML = '<div class="muted small">loading models\u2026</div>';
+  let r;
+  try { r = refresh ? await MCPHost.api(`api/backends/${encodeURIComponent(b)}/options/refresh`, {}) : await MCPHost.api(`api/backends/${encodeURIComponent(b)}/options`); }
+  catch (e) { r = { config_options: [], error: e.message }; }
+  if ($("n-backend").value !== b) return;   // the user switched backend meanwhile
+  const opts = r.config_options || [];
+  const link = '<a class="refresh small" data-refresh title="Ask the agent again which models it offers">\u21BB refresh</a>';
+  if (!opts.length) {
+    box.innerHTML = `<label class="f">Model (optional)${link}</label><input id="n-model" type="text" placeholder="default" />` +
+      (r.error ? `<div class="muted small">Could not list models: ${esc(r.error).slice(0, 200)}</div>` : "");
+    return;
+  }
+  box.innerHTML = opts.map(o => `<label class="f">${esc(o.name)}${o.id === opts[0].id ? link : ""}</label>
+    <select data-opt="${esc(o.id)}" data-cur="${esc(o.currentValue)}">${o.options.map(v => `<option value="${esc(v.value)}" title="${esc(v.description)}" ${String(v.value) === String(o.currentValue) ? "selected" : ""}>${esc(v.name)}</option>`).join("")}</select>
+    <div class="muted small optdesc" data-desc="${esc(o.id)}"></div>`).join("") + (r.error ? `<div class="muted small">Using the cached list (refresh failed: ${esc(r.error).slice(0, 160)})</div>` : "");
+  const show = (sel) => {
+    const o = opts.find(x => x.id === sel.dataset.opt), v = o && o.options.find(x => String(x.value) === sel.value);
+    box.querySelector(`[data-desc="${CSS.escape(sel.dataset.opt)}"]`).textContent = (v && v.description) || (o && o.description) || "";
+  };
+  box.querySelectorAll("select[data-opt]").forEach(show);
+}
+$("n-opts").addEventListener("change", (e) => {
+  const t = e.target; if (!t.dataset.opt) return;
+  const d = $("n-opts").querySelector(`[data-desc="${CSS.escape(t.dataset.opt)}"]`);
+  const opt = t.options[t.selectedIndex]; d.textContent = opt ? (opt.title || "") : "";
+});
+$("n-opts").addEventListener("click", (e) => { if (e.target.closest("[data-refresh]")) loadNewOptions(true); });
+$("n-backend").addEventListener("change", () => loadNewOptions(false));
 const newAccess = makeAccess($("n-access"), () => newModel, () => $("n-cwd").value.trim(), () => {});
 function openNew() {
   const sb = $("n-backend");
@@ -513,6 +581,7 @@ function openNew() {
   $("n-err").textContent = "";
   newAccess.render();
   $("newwrap").classList.add("open");
+  loadNewOptions(false);
 }
 $("new-btn").addEventListener("click", openNew);
 $("new-close").addEventListener("click", () => $("newwrap").classList.remove("open"));
@@ -522,7 +591,7 @@ $("newform").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = {
     backend: $("n-backend").value, name: $("n-name").value.trim(), cwd: $("n-cwd").value.trim(),
-    model: $("n-model").value.trim(), prompt: $("n-prompt").value.trim(),
+    model: $("n-model") ? $("n-model").value.trim() : "", config: newConfig(), prompt: $("n-prompt").value.trim(),
     tools: newModel.tools, dirs: newModel.dirs.filter(d => norm(d.path) !== norm($("n-cwd").value)), approval_mode: newModel.approval_mode,
   };
   if (!body.backend) { $("n-err").textContent = "No backend available."; return; }

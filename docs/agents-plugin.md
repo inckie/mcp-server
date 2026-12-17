@@ -91,7 +91,9 @@ when the agent re-lists tools. The `agents` plugin's own tools are never granted
 
 ```
 Agent {
-  id, name, backend: "claude"|"antigravity", cwd, model (""=default),
+  id, name, backend: "claude"|"antigravity", cwd, model (alias of config.model, ""=default),
+  config: {configId: value}   # chosen session options, applied with session/set_config_option after session/new
+  config_options: [ {id,name,description,category,type:"select",currentValue,options:[{value,name,description}]} ]  # live, model + thinking level only (mode is hidden: approval mode covers it)
   status: "starting"|"idle"|"working"|"waiting_approval"|"stopped"|"error",
   task: str            # the prompt of the current/last turn (first 300 chars)
   status_line: str     # live one-liner: pending approval > current tool call title > "Thinking…" > last text
@@ -109,7 +111,8 @@ as `stopped` and `start` brings them back with a fresh session.
 
 ## Plugin MCP tools (for an orchestrating agent; none of them approve anything)
 
-`list_backends`, `create_agent(backend, name, cwd, model="", tools=[], dirs=[], approval_mode="ask", prompt="")`,
+`list_backends`, `create_agent(backend, name, cwd, model="", tools=[], dirs=[], approval_mode="ask", prompt="", config={})`,
+`set_agent_option(agent_id, config_id, value)`, `list_backend_options(backend, refresh=False)`,
 `list_agents`, `get_agent(agent_id, wait_seconds=0, transcript_limit=20)`,
 `send_message(agent_id, text, wait_seconds=20)` (waits up to 25 s for the turn to end, returns status + new
 transcript items), `cancel_turn(agent_id)`, `stop_agent(agent_id)`, `start_agent(agent_id)`,
@@ -127,6 +130,8 @@ transcript items), `cancel_turn(agent_id)`, `stop_agent(agent_id)`, `start_agent
 * `POST api/agents` create body = create_agent args → AgentSummary
 * `POST api/agents/<id>/message {text}`; `POST api/agents/<id>/cancel`; `POST api/agents/<id>/stop`;
   `POST api/agents/<id>/start`; `POST api/agents/<id>/delete`; `POST api/agents/<id>/access {tools?, dirs?, approval_mode?}`
+* `GET api/backends/<id>/options` → `{backend, config_options, probed_at, error}`; spawns the backend once (blocks, ~60 s max) to read `configOptions` from `session/new`, then serves the cache (memory + `.settings/agents_backend_options.json`; also refreshed by every real agent start). Never probed at host startup. `POST api/backends/<id>/options/refresh` probes again.
+* `POST api/agents/<id>/config {configId, value}` → `session/set_config_option` on a running agent; always saved to the agent config.
 * `POST api/decide {id, decision: allow|deny, remember: none|agent|always, pattern?, note?}`
 * `POST api/rules {tool, pattern, decision, agent_id?}`; `POST api/rules/delete {id}`
 * Hooks (origin-exempt, token-auth): `POST hook/<agent_id>` (X-Approval-Token header; body is Claude's or agy's hook payload, the backend parses it).
