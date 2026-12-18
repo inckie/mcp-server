@@ -128,7 +128,18 @@ for line in sys.stdin:
     if "method" in msg and "id" in msg:
         m = msg["method"]
         if m == "initialize":
-            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+            caps = {"loadSession": True} if os.environ.get("FAKE_ACP_LOAD") else {}
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1, "agentCapabilities": caps}})
+        elif m == "session/load":
+            state["new"] = msg["params"]
+            with open(os.environ["FAKE_ACP_LOG"] + ".load", "a") as fh:
+                fh.write(msg["params"]["sessionId"] + "\n")
+            if os.environ.get("FAKE_ACP_LOAD_FAIL"):
+                send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "no such session"}})
+            else:
+                chunk("REPLAYED")
+                update({"sessionUpdate": "tool_call", "toolCallId": "old", "title": "Old tool", "kind": "read", "status": "completed"})
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
         elif m == "session/new":
             state["new"] = msg["params"]
             with open(os.environ["FAKE_ACP_LOG"], "w") as fh:
@@ -899,3 +910,142 @@ def test_create_requires_web_server(tmp_path: Path) -> None:
         assert plugin.manager.summaries() == []
     finally:
         plugin.close()
+
+
+# ---- persistence: settings dir, transcript, session resume ------------------------------------
+
+def _reopen(env: Env):
+    """A fresh plugin over the same files, as after a host restart."""
+    env.plugin.close()
+    cmd = [sys.executable, str(env.tmp / "fake_acp.py")]
+    plugin = AgentsPlugin(
+        rules_path=env.tmp / "rules.json", approval_timeout=10, state_root=env.tmp / "state", config_path=env.config,
+        options_path=env.tmp / "options.json", backends={"claude": ClaudeBackend(cmd)},
+    )
+    env.host.register_plugin  # the web host stays on the old plugin; the manager is used directly
+    plugin.manager._web_url = env.plugin.manager._web_url
+    env.plugin = plugin
+    env.m = plugin.manager
+    return plugin.manager
+
+
+def test_settings_dir_env_var(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MCP_HOST_SETTINGS_DIR", str(tmp_path / "cfg"))
+    from mcp_host.plugins.agents.plugin import _settings_dir
+    assert _settings_dir() == tmp_path / "cfg"
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("host_fresh", MCPHost.__init__.__globals__["__file__"])
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    host = fresh.MCPHost(version="0.1.0", settings_path=None)
+    host._settings_path = fresh._DEFAULT_SETTINGS
+    assert Path(host._get_settings_path()) == tmp_path / "cfg" / "ui_state.json"
+    plugin = AgentsPlugin(backends={})
+    assert plugin.manager._config_path == tmp_path / "cfg" / "agents.json"
+    assert plugin.manager._state_root == tmp_path / "cfg" / "agents"
+    plugin.close()
+
+
+def test_transcript_persisted_and_restored(env) -> None:
+    agent = make(env)
+    env.m.send_message(agent.id, "hello")
+    wait_for(lambda: texts(agent, "agent") == ["hello"] and agent.status == "idle", what="turn")
+    tool_before = [i for i in agent.transcript if i["type"] == "tool"][0]["tool"]["status"]
+    assert tool_before == "completed"
+    aid = agent.id
+    env.m.stop(aid)
+    assert (env.tmp / "state" / aid / "transcript.jsonl").exists()
+    m2 = _reopen(env)
+    restored = m2.get(aid)
+    assert restored.status == "stopped" and restored.session_id == "s1"
+    assert texts(restored, "user") == ["hello"] and texts(restored, "agent") == ["hello"]
+    tools = [i for i in restored.transcript if i["type"] == "tool"]
+    assert len(tools) == 1 and tools[0]["tool"]["status"] == "completed"  # last write of the id wins
+    assert m2.detail(aid)["transcript"][0]["type"] in ("user", "thought")
+    assert restored.seq == max(i["id"] for i in restored.transcript)
+
+
+def test_resume_uses_session_load_and_ignores_replay(env, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_ACP_LOAD", "1")
+    agent = make(env)
+    env.m.send_message(agent.id, "hello")
+    wait_for(lambda: texts(agent, "agent") == ["hello"] and agent.status == "idle", what="turn")
+    aid = agent.id
+    env.m.stop(aid)
+    m2 = _reopen(env)
+    a2 = m2.get(aid)
+    n_before = len(a2.transcript)
+    m2.start(aid)
+    wait_for(lambda: a2.status == "idle", what="restarted")
+    assert (env.tmp / "session_new.json.load").read_text().split() == ["s1"]
+    assert len((env.tmp / "session_new.json.n").read_text()) == 1  # session/new only on the first start
+    assert "REPLAYED" not in texts(a2, "agent")
+    assert not any(i["type"] == "tool" and i["tool"]["toolCallId"] == "old" for i in a2.transcript)
+    assert [i["text"] for i in a2.transcript[n_before:]] == ["Restarted \u2014 resumed previous session"]
+    assert a2.transcript[n_before]["type"] == "divider"
+    assert a2.transcript[:n_before] == m2.detail(aid, None)["transcript"][:n_before]
+
+
+def test_resume_without_saved_transcript_accepts_replay(env, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_ACP_LOAD", "1")
+    agent = make(env)
+    aid = agent.id
+    env.m.stop(aid)
+    data = json.loads(env.config.read_text())
+    assert data["agents"][0]["session_id"] == "s1"
+    m2 = _reopen(env)
+    a2 = m2.get(aid)
+    assert a2.transcript == []
+    m2.start(aid)
+    wait_for(lambda: a2.status == "idle", what="restarted")
+    assert texts(a2, "agent") == ["REPLAYED"]
+
+
+def test_resume_falls_back_to_new_session(env, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_ACP_LOAD", "1")
+    monkeypatch.setenv("FAKE_ACP_LOAD_FAIL", "1")
+    agent = make(env)
+    env.m.send_message(agent.id, "hello")
+    wait_for(lambda: texts(agent, "agent") == ["hello"] and agent.status == "idle", what="turn")
+    aid = agent.id
+    env.m.stop(aid)
+    m2 = _reopen(env)
+    a2 = m2.get(aid)
+    m2.start(aid)
+    wait_for(lambda: a2.status == "idle", what="restarted")
+    assert len((env.tmp / "session_new.json.n").read_text()) == 2
+    assert "Previous session could not be resumed; started a new one" in texts(a2, "system")
+    assert a2.transcript[-1]["type"] == "divider" and "new session" in a2.transcript[-1]["text"]
+    m2.send_message(aid, "again")
+    wait_for(lambda: "echo:again" in texts(a2, "agent"), what="turn after fallback")
+
+
+def test_no_load_without_capability_starts_new_session(env) -> None:
+    agent = make(env)
+    aid = agent.id
+    env.m.send_message(aid, "hello")
+    wait_for(lambda: texts(agent, "agent") == ["hello"] and agent.status == "idle", what="turn")
+    env.m.stop(aid)
+    m2 = _reopen(env)
+    a2 = m2.get(aid)
+    m2.start(aid)
+    wait_for(lambda: a2.status == "idle", what="restarted")
+    assert not (env.tmp / "session_new.json.load").exists()
+    assert a2.transcript[-1]["type"] == "divider" and "new session" in a2.transcript[-1]["text"]
+
+
+def test_transcript_compacts_and_delete_removes_it(env, monkeypatch) -> None:
+    import mcp_host.plugins.agents.manager as mgr
+    monkeypatch.setattr(mgr, "MAX_TRANSCRIPT", 5)
+    agent = make(env)
+    for i in range(14):
+        with env.m._lock:
+            env.m._add_item(agent, "system", text=f"n{i}")
+    env.m.flush_transcripts(agent.id)
+    path = env.tmp / "state" / agent.id / "transcript.jsonl"
+    assert len(path.read_text().splitlines()) <= 10
+    env.m.stop(agent.id)
+    m2 = _reopen(env)
+    assert [i["text"] for i in m2.get(agent.id).transcript] == [f"n{i}" for i in range(9, 14)]
+    m2.delete(agent.id)
+    assert not path.exists()

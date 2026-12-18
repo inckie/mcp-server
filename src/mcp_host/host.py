@@ -287,6 +287,9 @@ class MCPHost:
         if isinstance(self._settings_path, str):
             return self._settings_path
         import os
+        override = os.environ.get("MCP_HOST_SETTINGS_DIR", "").strip()
+        if override:
+            return os.path.join(override, "ui_state.json")
         root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         return os.path.join(root_dir, ".settings", "ui_state.json")
 

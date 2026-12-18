@@ -18,6 +18,10 @@ _MAX_WAIT_SEC = 25.0  # mcp_http_bridge.py gives up on a request after 30 s
 
 
 def _settings_dir() -> Path:
+    """Where agents.json, agents/, rules, notifications and the options cache live; MCP_HOST_SETTINGS_DIR overrides."""
+    override = os.environ.get("MCP_HOST_SETTINGS_DIR", "").strip()
+    if override:
+        return Path(override)
     return Path(__file__).resolve().parents[4] / ".settings"  # repo root (…/src/mcp_host/plugins/agents)
 
 

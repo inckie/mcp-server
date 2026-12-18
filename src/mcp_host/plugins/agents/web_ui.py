@@ -96,6 +96,8 @@ _STYLE = r"""
   .plan div.e { padding:1px 0; }
   .plan .e.completed { color:var(--muted); text-decoration:line-through; }
   .plan .e.in_progress { color:var(--accent); font-weight:600; }
+  .divider { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:11px; margin:10px 0; }
+  .divider::before, .divider::after { content:""; flex:1; border-top:1px solid var(--border, #444); opacity:.6; }
   .sys { text-align:center; color:var(--muted); font-size:12px; margin:8px 0; }
   .statusbar { padding:6px 14px; border-top:1px solid var(--border); background:var(--sidebar); font-size:12px; min-height:30px; display:flex; align-items:center; }
   .approvals { padding:0 14px; }
@@ -640,6 +642,7 @@ function itemHtml(it) {
     case "plan":
       return `<div class="plan" data-id="${id}"><b>Plan</b>` + (it.entries || []).map(e =>
         `<div class="e ${esc(e.status)}">${e.status === "completed" ? "\u2611" : e.status === "in_progress" ? "\u25B6" : "\u2610"} ${esc(e.content || e.text || e.title)}</div>`).join("") + "</div>";
+    case "divider": return `<div class="divider" data-id="${id}">${esc(it.text)}</div>`;
     default: return `<div class="sys" data-id="${id}">${esc(it.text)}</div>`;
   }
 }

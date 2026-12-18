@@ -82,6 +82,7 @@ class Agent:
         return {
             "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model, "config": dict(self.config),
             "title": self.title, "created_at": self.created_at, "access": self.access.to_dict(),
+            "session_id": self.session_id,
         }
 
 
@@ -96,6 +97,8 @@ class _Run:
         self.stopping = False
         self.tools: dict[str, dict[str, Any]] = {}  # toolCallId -> transcript item
         self.pending: dict[str, str] = {}  # approval id -> title
+        self.replaying = False  # inside session/load: the agent replays its history as session/update
+        self.drop_replay = False  # ... and we already have that history, so the replay is ignored
 
 
 def _content_text(content: Any) -> str:
@@ -145,6 +148,9 @@ class AgentManager:
         self._event_seq = 0
         self._ev_cond = threading.Condition(self._lock)
         self._backend_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
+        self._dirty: dict[str, dict[int, dict[str, Any]]] = {}  # agent id -> transcript items to write
+        self._file_lines: dict[str, int] = {}  # agent id -> lines in its transcript.jsonl
+        self._flush_timer: threading.Timer | None = None
         self._load()
         self._load_options()
         broker.add_listener(self._on_broker_event)
@@ -168,9 +174,11 @@ class AgentManager:
                     id=raw["id"], name=raw["name"], backend=raw["backend"], cwd=raw["cwd"],
                     config=config, title=raw.get("title", ""),
                     created_at=raw.get("created_at", time.time()), access=AccessPolicy.from_dict(raw.get("access")),
+                    session_id=str(raw.get("session_id") or ""),
                 )
             except (KeyError, ValueError):
                 continue
+            self._load_transcript(agent)
             agent.status_line = "Stopped"
             self._agents[agent.id] = agent
 
@@ -183,6 +191,65 @@ class AgentManager:
         tmp = self._config_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp, self._config_path)
+
+    # ---- transcript persistence -------------------------------------------------------
+    def _transcript_path(self, agent_id: str) -> Path:
+        return self._state_root / agent_id / "transcript.jsonl"
+
+    def _load_transcript(self, agent: Agent) -> None:
+        """Restore the saved transcript: one JSON item per line, the last line of an item id wins."""
+        path = self._transcript_path(agent.id)
+        try:
+            raw = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        by_id: dict[int, dict[str, Any]] = {}
+        for line in raw:
+            try:
+                item = json.loads(line)
+                by_id[int(item["id"])] = item
+            except (ValueError, KeyError, TypeError):
+                continue
+        items = [by_id[k] for k in sorted(by_id)][-MAX_TRANSCRIPT:]
+        agent.transcript = items
+        agent.seq = max((int(i["id"]) for i in items), default=0)
+        self._file_lines[agent.id] = len(raw)
+
+    def _mark_dirty(self, agent: Agent, item: dict[str, Any]) -> None:
+        """Queue an item (new or changed) for the transcript file; written at most ~1 s later."""
+        self._dirty.setdefault(agent.id, {})[item["id"]] = item
+        if self._flush_timer is None:
+            timer = threading.Timer(1.0, self.flush_transcripts)
+            timer.daemon = True
+            self._flush_timer = timer
+            timer.start()
+
+    def flush_transcripts(self, agent_id: str | None = None) -> None:
+        with self._lock:
+            if agent_id is None:
+                self._flush_timer = None
+            for aid in ([agent_id] if agent_id else list(self._dirty)):
+                items = self._dirty.pop(aid, None)
+                agent = self._agents.get(aid)
+                if not items or agent is None:
+                    continue
+                path = self._transcript_path(aid)
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    lines = self._file_lines.get(aid, 0) + len(items)
+                    if lines > 2 * MAX_TRANSCRIPT:  # compact: rewrite with only the live items
+                        body = "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in agent.transcript)
+                        tmp = path.with_suffix(".tmp")
+                        tmp.write_text(body, encoding="utf-8")
+                        os.replace(tmp, path)
+                        self._file_lines[aid] = len(agent.transcript)
+                    else:
+                        with path.open("a", encoding="utf-8") as fh:
+                            for key in sorted(items):
+                                fh.write(json.dumps(items[key], ensure_ascii=False) + "\n")
+                        self._file_lines[aid] = lines
+                except OSError:
+                    pass
 
     # ---- backend options (model, thinking level) cache ---------------------------------------
     def _load_options(self) -> None:
@@ -380,11 +447,13 @@ class AgentManager:
         item = {"id": agent.seq, "type": type_, "ts": time.time(), **fields}
         agent.transcript.append(item)
         del agent.transcript[:-MAX_TRANSCRIPT]
+        self._mark_dirty(agent, item)
         self._emit({"type": "transcript", "agent_id": agent.id, "item": copy.deepcopy(item)})
         return item
 
     def _item_changed(self, agent: Agent, item: dict[str, Any]) -> None:
         item["ts"] = time.time()
+        self._mark_dirty(agent, item)
         self._emit({"type": "transcript", "agent_id": agent.id, "item": copy.deepcopy(item)})
 
     def _append_text(self, agent: Agent, type_: str, text: str) -> None:
@@ -400,6 +469,9 @@ class AgentManager:
     def _on_update(self, agent: Agent, run: _Run, update: dict[str, Any]) -> None:
         kind = update.get("sessionUpdate")
         with self._lock:
+            if run.replaying and run.drop_replay and kind in (
+                    "agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update", "plan"):
+                return  # history we already restored from disk
             if kind == "agent_message_chunk":
                 self._append_text(agent, "agent", _content_text(update.get("content")))
             elif kind == "agent_thought_chunk":
@@ -603,21 +675,38 @@ class AgentManager:
             )
             run.client = client
             client.start()
-            client.request("initialize", {
+            init = client.request("initialize", {
                 "protocolVersion": 1,
                 "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}, "terminal": False},
                 "clientInfo": {"name": "mcp-host-agents", "version": "1"},
             }, timeout=90)
-            result = client.request(
-                "session/new",
-                backend.session_params(agent.cwd, mcp_url, run.token, state_dir, extra_dirs),
-                timeout=90,
-            ) or {}
-            session_id = str(result.get("sessionId", ""))
+            can_load = bool(((init or {}).get("agentCapabilities") or {}).get("loadSession"))
+            params = backend.session_params(agent.cwd, mcp_url, run.token, state_dir, extra_dirs)
+            session_id, result, resumed, failed = "", {}, False, False
+            if can_load and agent.session_id:
+                run.replaying, run.drop_replay = True, bool(agent.transcript)
+                try:
+                    result = client.request("session/load", {**params, "sessionId": agent.session_id}, timeout=90) or {}
+                    session_id, resumed = agent.session_id, True
+                except ACPError:
+                    if not client.alive:
+                        raise
+                    failed = True
+                finally:
+                    run.replaying = False
             if not session_id:
-                raise ACPError(-32603, "agent did not return a sessionId")
+                result = client.request("session/new", params, timeout=90) or {}
+                session_id = str(result.get("sessionId", ""))
+                if not session_id:
+                    raise ACPError(-32603, "agent did not return a sessionId")
             with self._lock:
-                agent.config_options = list(result.get("configOptions") or [])
+                if failed:
+                    self._add_item(agent, "system", text="Previous session could not be resumed; started a new one")
+                if agent.transcript:
+                    self._add_item(agent, "divider", text="Restarted \u2014 resumed previous session" if resumed
+                                   else "Restarted \u2014 new session")
+                if result.get("configOptions") or not resumed:
+                    agent.config_options = list(result.get("configOptions") or [])
             self._remember_options(agent.backend, agent.config_options)
             self._apply_config(agent, run, client, session_id)
         except Exception as exc:  # noqa: BLE001
@@ -628,6 +717,7 @@ class AgentManager:
                 return
             agent.session_id = session_id
             agent.status = "idle"
+            self._save()
             first = agent.queue.pop(0) if agent.queue else None
             if first is not None:
                 self._begin_turn(agent, run, first)
@@ -735,6 +825,7 @@ class AgentManager:
         self.broker.cancel_agent_requests(agent_id)
         if run is not None and run.client is not None:
             run.client.close()
+        self.flush_transcripts(agent_id)
         self._closed(agent_id)
         return agent
 
@@ -745,6 +836,8 @@ class AgentManager:
         with self._lock:
             self._agents.pop(agent_id, None)
             self._summaries.pop(agent_id, None)
+            self._dirty.pop(agent_id, None)
+            self._file_lines.pop(agent_id, None)
             self._version += 1
             self._cond.notify_all()
         shutil.rmtree(self._state_root / agent_id, ignore_errors=True)
@@ -815,6 +908,7 @@ class AgentManager:
                 if stop_reason == "cancelled":
                     self._add_item(agent, "system", text="Turn cancelled.")
                 reply = self._last_reply(agent)
+            self.flush_transcripts(agent.id)
             self._emit({"type": "turn_finished", "agent_id": agent.id, "stop_reason": stop_reason, "text": reply})
             if not text.startswith("[#"):  # turns that answer a channel delivery stay out of the creator's bell
                 self._notify(agent, reply[:200] or f"Turn finished ({stop_reason or 'done'})", "info",
