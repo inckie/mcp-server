@@ -69,8 +69,8 @@ BUILTIN_TOOLS: dict[str, dict[str, Any]] = {
     "board_read": {
         "description": "Read a pod's Blackboard (items without payloads). Returns {items, last_id}; pass last_id as since_id next time.",
         "inputSchema": _schema({"pod": _POD, "since_id": {"type": "integer", "default": 0},
-                                "kind": {"type": "string", "enum": ["", "note", "data"]},
-                                "status": {"type": "string", "enum": ["", "open", "claimed", "done", "archived"]},
+                                "kind": {"type": "string", "enum": ["note", "data"], "description": "Omit for all kinds."},
+                                "status": {"type": "string", "enum": ["open", "claimed", "done", "archived"], "description": "Omit for all statuses."},
                                 "tag": {"type": "string"}, "limit": {"type": "integer", "default": 50}}, ["pod"]),
     },
     "board_post_note": {

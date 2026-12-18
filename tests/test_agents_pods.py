@@ -534,3 +534,21 @@ def test_plugin_pod_tools(env) -> None:
     host.invoke("agents", "chat_post", channel="crew", sender="orch", text="reply", reply_to=root["id"])
     thread = host.invoke("agents", "chat_read", channel="crew", thread_id=root["id"])["messages"]
     assert [m["text"] for m in thread] == ["root", "reply"] and thread[0]["reply_count"] == 1
+
+
+def test_builtin_schemas_have_no_empty_enum_values():
+    """Gemini (Antigravity) rejects a tool list whose enums contain an empty string."""
+    from mcp_host.plugins.agents import builtin_tools
+
+    def walk(node):
+        if isinstance(node, dict):
+            assert "" not in node.get("enum", []), node
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    policy = AccessPolicy(builtin=True, self_join=True)
+    for tool in builtin_tools.listed(policy):
+        walk(tool["inputSchema"])
