@@ -229,7 +229,7 @@ def test_no_self_delivery_and_agents_reach_each_other(env) -> None:
     assert a.transcript == []  # not delivered to its own author, even with notify=all
     call(env, b, "chat_post", channel="dev", text="@alice pong", reply_to=res["message"]["id"])
     wait_for(lambda: len(users(a)) == 1 and a.status == "idle", what="alice got the answer")
-    assert users(a)[0].startswith("[#dev] bob: @alice pong") and len(users(b)) == 1
+    assert users(a)[0].startswith("[#dev \u203a thread %d] bob: @alice pong" % res["message"]["id"]) and len(users(b)) == 1
 
 
 def test_delivery_rate_cap_sends_one_summary_note(env) -> None:

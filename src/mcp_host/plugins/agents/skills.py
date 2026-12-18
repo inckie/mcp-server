@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from mcp_host.plugins.agents.mcp_endpoint import HostToolbox
 
 BUILTIN_SKILL_NAME = "agents"  # the plugin name shown for the built-in skill
-BUILTIN_SUMMARY = "How to work as one agent among others: chat channels, notify your creator, access limits."
+BUILTIN_SUMMARY = "How to work as one agent among others: chat channels, pods and the Blackboard, notify your creator, access limits."
 
 BUILTIN_SKILL = """\
 You are one agent among others, managed by the human `you` (your creator). You work in your own folder; other agents may work on related things.
@@ -26,6 +26,13 @@ You are one agent among others, managed by the human `you` (your creator). You w
 - `blocker`: you cannot continue (missing access, failing environment, contradictory instructions).
 - `info`: an important result they should see (work finished, something unexpected). Optionally attach `data`, e.g. file paths or URIs.
 Keep it short and self-contained: they may read it without your chat open.
+
+**Pods and the Blackboard.** A pod is a channel with a goal, members and a shared Blackboard of notes and data items (`pod_list` shows your pods and their goals). Replies to a message form a thread: `[#pod › thread 12] sender: text` means answer with `chat_post(pod, text, reply_to=12)` and keep the discussion there.
+- Read before you start: `board_read(pod)` shows what exists and what is claimed. Do not redo what is on the board.
+- Claim before you work: `board_update(item_id, status="claimed")`; if someone else holds it, pick another item. When finished, `status="done"`; if you give up, `status="open"` again.
+- Post results as data items: `board_post_data(pod, title, note, content | path | uri, for_=[...])`. The `note` is what others read first, so say what it is, the format, the size and who it is for or how to use it ("CSV, 2 MB, one row per user; for @carol to chart"). Use `for_` for the members who should pick it up; they are notified.
+- Pass URIs, not payloads: never paste big content into chat or notes; share it with `board_post_data` and mention the item. Read data with `board_fetch(uri)` (a slice at a time via `offset`), or `save_to` a folder you may write to. A `file://` or `http(s)://` URI you cannot open is not an error to work around: ask the author in the pod to post it as content.
+- Short coordination (a claim, a question, a status) goes in `board_post_note` or a thread reply, not in a data item.
 
 **Limits.** Tool calls may wait for human approval; just wait. You can touch only the folders granted to you. If a call is denied, do not retry the same thing or look for a workaround: say what you needed and why via `notify_creator` (urgency `question`) and carry on with other work.
 """
@@ -55,7 +62,7 @@ def agent_skills(toolbox: "HostToolbox", policy: Any) -> list[dict[str, str]]:
 
 ENDPOINT_HEADER = (
     "On this server, host tools are named `<plugin>_<capability>` (non-alphanumeric characters become `_`); "
-    "built-in tools such as `chat_post` and `notify_creator` have plain names. Each section below is "
+    "built-in tools such as `chat_post`, `board_read` and `notify_creator` have plain names. Each section below is "
     "guidance on when to use the tools it names."
 )
 

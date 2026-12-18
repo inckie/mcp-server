@@ -254,7 +254,8 @@ def texts(agent, type_: str) -> list[str]:
     return [i["text"] for i in agent.transcript if i["type"] == type_]
 
 
-BUILTIN = {"chat_list_channels", "chat_read", "chat_post", "chat_wait", "notify_creator"}  # chat_join/leave need self_join
+BUILTIN = {"chat_list_channels", "chat_read", "chat_post", "chat_wait", "notify_creator", "pod_list", "board_read",
+           "board_post_note", "board_post_data", "board_fetch", "board_update"}  # chat_join/leave need self_join
 
 
 def host_names(tools) -> set:
@@ -755,7 +756,7 @@ def test_plugin_tools(env) -> None:
         "get_ui_url",
         "wait_for_events", "list_notifications", "mark_notifications_read", "chat_list_channels", "chat_create_channel",
         "chat_read", "chat_post", "chat_wait", "chat_join", "chat_leave", "add_agent_to_channel",
-        "remove_agent_from_channel",
+        "remove_agent_from_channel", "pod_create", "board_list", "board_post", "board_fetch", "board_update",
     }
     assert [b["id"] for b in host.invoke("agents", "list_backends")] == ["claude", "antigravity"]
     assert host.invoke("agents", "get_ui_url")["url"] == env.base + "/"

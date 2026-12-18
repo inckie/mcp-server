@@ -7,6 +7,7 @@ from http import HTTPStatus
 from typing import Any, Iterator
 
 from mcp_host.plugins.agents.approvals import ApprovalBroker
+from mcp_host.plugins.agents.providers import AccessDenied, ProviderError, guess_mime
 from mcp_host.plugins.agents.manager import AgentManager
 from mcp_host.plugins.agents.mcp_endpoint import AgentMCPEndpoint
 from mcp_host.plugins.agents.web_ui import render_agents_page
@@ -102,8 +103,16 @@ class AgentsWeb:
             req.send_json(HTTPStatus.OK, m.poll_events(
                 int(req.arg("since", "0") or 0), _csv(req.arg("types")), _csv(req.arg("agent_ids")), wait))
         elif len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] == "messages":
+            thread = req.arg("thread_id", "")
             req.send_json(HTTPStatus.OK, m.channels.messages(
-                parts[2], int(req.arg("since_id", "0") or 0), int(req.arg("limit", "200") or 200)))
+                parts[2], int(req.arg("since_id", "0") or 0), int(req.arg("limit", "200") or 200),
+                int(thread) if thread else None))
+        elif len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] == "board":
+            req.send_json(HTTPStatus.OK, m.channels.board_list(
+                parts[2], int(req.arg("since_id", "0") or 0), req.arg("kind"), req.arg("status"), req.arg("tag"),
+                int(req.arg("limit", "200") or 200)))
+        elif parts == ["api", "objects"]:
+            self._object(req)
         elif parts == ["api", "notifications"]:
             unread_only = req.arg("unread_only", "0").lower() in ("1", "true", "yes")
             req.send_json(HTTPStatus.OK, {
@@ -138,11 +147,14 @@ class AgentsWeb:
         elif len(parts) == 4 and parts[:2] == ["api", "agents"]:
             result = self._agent_action(parts[2], parts[3], body)
         elif route == "api/channels":
-            result = m.channels.create_channel(str(body.get("name", "")), str(body.get("topic", "") or ""))
-        elif len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] in ("delete", "post", "members", "read"):
+            result = m.channels.create_channel(str(body.get("name", "")), str(body.get("topic", "") or ""),
+                                               str(body.get("kind") or "channel"), body.get("goal"))
+        elif len(parts) == 4 and parts[:2] == ["api", "channels"] and parts[3] in ("delete", "post", "members", "read", "board"):
             result = self._channel_action(parts[2], parts[3], body)
         elif len(parts) == 5 and parts[:2] == ["api", "channels"] and parts[3:] == ["members", "remove"]:
             result = m.channels.remove_agent(str(body.get("agent_id", "")), parts[2])
+        elif len(parts) == 4 and parts[:2] == ["api", "board"] and parts[3] in ("update", "delete", "comment"):
+            result = self._board_action(int(parts[2]), parts[3], body)
         elif route == "api/notifications/read":
             ids = body.get("ids") or []
             if not isinstance(ids, list):
@@ -200,6 +212,8 @@ class AgentsWeb:
         c = self._manager.channels
         if action == "delete":
             return {"deleted": c.delete_channel(channel), "name": channel}
+        if action == "board":
+            return {"item": self._post_board_item(channel, body)}
         if action == "post":
             reply_to = body.get("reply_to")
             return {"message": c.post_as_creator(channel, str(body.get("text", "")), int(reply_to) if reply_to else None)}
@@ -207,6 +221,47 @@ class AgentsWeb:
             res = c.add_agent(str(body.get("agent_id", "")), channel, str(body.get("notify") or "mentions"))
             return {"channel": res["channel"], "members": c.members(res["channel"])}
         return c.mark_read(channel, int(body.get("last_id", 0) or 0))
+
+
+    def _post_board_item(self, pod: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The creator posts an item; a file upload is {filename, content_base64}."""
+        c = self._manager.channels
+        content, encoding = body.get("content"), str(body.get("encoding") or "text")
+        filename = str(body.get("filename") or "")
+        if body.get("content_base64") not in (None, ""):
+            content, encoding = body["content_base64"], "base64"
+        uri = body.get("uri") or None
+        kind = str(body.get("kind") or ("data" if (content not in (None, "") or uri) else "note"))
+        title = str(body.get("title") or "") or (filename if kind == "data" else "")
+        mime = str(body.get("mime") or "") or (guess_mime(filename) if filename else "")
+        return c.post_item(pod, c.creator, kind, c.creator_reader(), title=title, note=str(body.get("note") or ""),
+                           content=content, encoding=encoding, uri=uri, mime=mime, tags=body.get("tags"),
+                           for_=body.get("for"), filename=filename)
+
+    def _board_action(self, item_id: int, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        c = self._manager.channels
+        if action == "delete":
+            return {"deleted": True, "item": c.delete_item(item_id)}
+        if action == "comment":
+            return c.comment_item(item_id, c.creator, str(body.get("text", "")))
+        return {"item": c.update_item(item_id, c.creator, True, body.get("status"), body.get("note"), body.get("tags"),
+                                      body.get("title"))}
+
+    def _object(self, req: WebRequest) -> None:
+        """GET api/objects?uri=... : the raw bytes with their Content-Type (creator access)."""
+        uri = req.arg("uri")
+        try:
+            res = self._manager.channels.providers.resolve(uri, self._manager.channels.creator_reader())
+        except AccessDenied as exc:
+            req.send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            return
+        except ProviderError as exc:
+            status = HTTPStatus.NOT_FOUND if "No such" in str(exc) else HTTPStatus.BAD_REQUEST
+            req.send_json(status, {"error": str(exc)})
+            return
+        name = str(res.meta.get("name") or "").replace('"', "").replace("\r", "").replace("\n", "")
+        headers = {"Content-Disposition": f'inline; filename="{name}"'} if name else {}
+        req.send(HTTPStatus.OK, res.read(), res.mime or "application/octet-stream", headers)
 
 
 def _csv(value: str) -> list[str]:

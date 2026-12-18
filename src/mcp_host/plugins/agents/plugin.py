@@ -7,6 +7,7 @@ from typing import Any
 from mcp_host.host import MCPHost
 from mcp_host.plugin_api import Plugin
 from mcp_host.plugins.agents.approvals import ApprovalBroker
+from mcp_host.plugins.agents.chat_store import normalize_handle
 from mcp_host.plugins.agents.backends import Backend, default_backends
 from mcp_host.plugins.agents.manager import AgentManager
 from mcp_host.plugins.agents.mcp_endpoint import AgentMCPEndpoint, HostToolbox
@@ -43,6 +44,8 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
 
 **Teams.** `chat_create_channel`, then `add_agent_to_channel(agent_id, channel, notify="mentions")`. Agents see channel messages as `[#channel] sender: text` and answer with their own `chat_post`. Post as yourself with `chat_post(channel, sender, text)` and `@name` the agent to wake it; `chat_wait` / `chat_read` follow the conversation.
 
+**Pods.** `pod_create(name, goal, members=[agent ids or names])` makes a collaboration pod: a channel with a goal and a Blackboard of notes and data items that agents post to and read from (they pass `pod://` URIs, not payloads). Watch it with `board_list(pod)`, post as yourself with `board_post(pod, sender, kind, title, note, content|uri)`, read data with `board_fetch(uri)` and change items with `board_update(item_id, sender, status=...)` (`claimed`, `done`, `open`, `archived`). New items reach members like messages (`for` handles count as mentions); `board_item` / `board_item_updated` events carry the changes. Keep goals specific and ask for results as data items with a useful note.
+
 **Notifications.** Agents call `notify_creator` for questions, blockers and results. Read them with `list_notifications` (or the `notification` events) and `mark_notifications_read`. Answer a `question` by `send_message` to that agent.
 """
 
@@ -56,6 +59,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
         backends: dict[str, Backend] | None = None,
         chat_db_path: str | Path | None = None,
         notifications_path: str | Path | None = None,
+        pod_data_dir: str | Path | None = None,
     ) -> None:
         settings = _settings_dir()
         if approval_timeout is None:
@@ -72,6 +76,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             chat_db_path=chat_db_path,  # None = .data/agent_chat.db (AGENT_CHAT_DB_PATH), where the old agent_chat kept it
             notifications_path=notifications_path if notifications_path is not None
             else (Path(config_path).parent if config_path else settings) / "agents_notifications.json",
+            pod_data_dir=pod_data_dir,  # None = .data/pods (AGENTS_POD_DATA_DIR)
         )
         self._host: MCPHost | None = None
         self.endpoint: AgentMCPEndpoint | None = None
@@ -245,7 +250,8 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
 
             since: Cursor from the previous call. 0 returns only a cursor (no backlog), so the first call is cheap.
             types: Event types to keep; empty = turn_finished, approval, notification, agent_error, channel_message.
-                Others: agent, transcript, approval_resolved, agent_deleted, channel_members, channel_deleted.
+                Others: agent, transcript, approval_resolved, agent_deleted, channel_members, channel_deleted,
+                board_item, board_item_updated.
             agent_ids: Only events about these agents; empty = all.
             wait_seconds: How long to wait when nothing matches yet.
             """
@@ -277,9 +283,12 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             """Create a channel (or update its topic). Names are lower-case [a-z0-9_-]."""
             return {"ui_url": self.web_url, **channels.create_channel(channel, topic)}
 
-        def chat_read(channel: str, since_id: int = 0, limit: int = 50, mention_handle: str | None = None) -> dict[str, Any]:
-            """Read channel messages after since_id (0 = the latest `limit`), optionally only those mentioning a handle or @all."""
-            return channels.store.read_messages(channel, since_id=since_id, limit=limit, mention_handle=mention_handle)
+        def chat_read(channel: str, since_id: int = 0, limit: int = 50, mention_handle: str | None = None,
+                      thread_id: int | None = None) -> dict[str, Any]:
+            """Read channel messages after since_id (0 = the latest `limit`), optionally only those mentioning a handle or @all,
+            or only one thread (thread_id = the id of its first message)."""
+            return channels.store.read_messages(channel, since_id=since_id, limit=limit, mention_handle=mention_handle,
+                                                thread_id=thread_id)
 
         def chat_post(channel: str, sender: str, text: str, reply_to: int | None = None) -> dict[str, Any]:
             """Post to a channel as `sender` (a handle). @name mentions deliver the message to that agent; @all to every member."""
@@ -315,13 +324,60 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             res = channels.remove_agent(agent_id, channel)
             return {"channel": res["channel"], "removed": res["removed"], "members": channels.members(res["channel"])}
 
+        def _pod_member_view(pod: str) -> dict[str, Any]:
+            info = channels.store.get_channel(pod)
+            return {"pod": info["name"], "goal": info["goal"], "kind": info["kind"], "members": channels.members(pod)}
+
+        def pod_create(name: str, goal: str = "", members: list[Any] = []) -> dict[str, Any]:
+            """Create a collaboration pod (a channel with a goal and a Blackboard) and add agents to it.
+
+            name: Pod name, lower-case [a-z0-9_-].
+            goal: What the pod is for (markdown); agents read it with pod_list.
+            members: Managed agents to add, as ids or names (or {"agent": id-or-name, "notify": "mentions"|"all"|"none"}).
+            """
+            res = channels.create_pod(name, goal, members)
+            return {"ui_url": self.web_url, "created": res["pod"]["created"], **_pod_member_view(res["pod"]["name"])}
+
+        def board_list(pod: str, since_id: int = 0, kind: str = "", status: str = "", tag: str = "",
+                       limit: int = 50) -> dict[str, Any]:
+            """List a pod's Blackboard items (no payloads). Returns {items, last_id}; pass last_id as since_id next time.
+
+            kind: note or data. status: open, claimed, done or archived. tag: only items with this tag.
+            """
+            return channels.board_list(pod, since_id, kind, status, tag, limit)
+
+        def board_post(
+            pod: str, sender: str, kind: str = "note", title: str = "", note: str = "", content: str | None = None,
+            uri: str | None = None, mime: str = "", tags: list[str] = [], for_: list[str] = [], encoding: str = "text",
+        ) -> dict[str, Any]:
+            """Post to a pod's Blackboard as `sender` (a handle).
+
+            kind: "note" (note = the text) or "data" (title and note required; note says what it is, format, size, who it is for).
+            content: Data to store in the pod (text, or base64 with encoding="base64"); or uri: an existing reference. Not both.
+            for_: Handles to notify like an @mention.
+            """
+            item = channels.post_item(pod, sender, kind, channels.creator_reader(), title=title, note=note, content=content,
+                                      encoding=encoding, uri=uri, mime=mime, tags=tags, for_=for_)
+            return {"posted": True, "item": item}
+
+        def board_fetch(uri: str, offset: int = 0, limit: int = 65536) -> dict[str, Any]:
+            """Read an object by URI (pod://, file://): a text slice, or {base64} for binary. External references are not fetched."""
+            return channels.fetch(uri, channels.creator_reader(), offset, limit)
+
+        def board_update(item_id: int, sender: str, status: str | None = None, note: str | None = None,
+                         tags: list[str] | None = None) -> dict[str, Any]:
+            """Change a board item as `sender`: status (claimed, done, open, archived), note or tags.
+            The creator handle may change any item; others only their own or ones they claimed (any member may claim)."""
+            who = normalize_handle(sender)
+            return {"item": channels.update_item(item_id, who, who == channels.creator, status, note, tags)}
+
         # Deliberately no tool to approve requests or edit rules: an orchestrating agent must not
         # approve its own children's requests. That only happens in the web UI.
         for fn in (list_backends, create_agent, list_agents, get_agent, send_message, cancel_turn,
                    stop_agent, start_agent, delete_agent, set_agent_access, set_agent_option, list_backend_options, get_ui_url,
                    wait_for_events, list_notifications, mark_notifications_read, chat_list_channels, chat_create_channel,
                    chat_read, chat_post, chat_wait, chat_join, chat_leave, add_agent_to_channel,
-                   remove_agent_from_channel):
+                   remove_agent_from_channel, pod_create, board_list, board_post, board_fetch, board_update):
             host.register_capability(self.name, fn.__name__, fn)
 
 

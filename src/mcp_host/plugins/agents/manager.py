@@ -117,6 +117,7 @@ class AgentManager:
         options_path: str | Path | None = None,
         chat_db_path: str | Path | None = None,
         notifications_path: str | Path | None = None,
+        pod_data_dir: str | Path | None = None,
     ) -> None:
         self.broker = broker
         self.backends = backends
@@ -146,7 +147,7 @@ class AgentManager:
         self._load_options()
         broker.add_listener(self._on_broker_event)
         self.notifications = NotificationStore(notifications_path, on_new=self._on_notification_added)
-        self.channels = ChannelService(self, chat_db_path)
+        self.channels = ChannelService(self, chat_db_path, pod_data_dir)
 
     # ---- persistence ------------------------------------------------------------
     def _load(self) -> None:
