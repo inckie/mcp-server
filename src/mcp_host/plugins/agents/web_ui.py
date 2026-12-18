@@ -163,7 +163,60 @@ _STYLE = r"""
   details.rules { margin-top:14px; border-top:1px solid var(--border); padding-top:8px; }
   details.rules summary { cursor:pointer; font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
 
+  /* pods: header, tabs, thread panel, blackboard */
+  .pod-goal { padding:10px 14px 12px; border-bottom:1px solid var(--border); font-size:13px; color:var(--text); }
+  .pod-goal .gtxt { overflow-wrap:anywhere; max-height:7.5em; overflow:auto; }
+  .pod-goal textarea { width:100%; min-height:70px; resize:vertical; }
+  .pod-goal a.ed { cursor:pointer; font-size:12px; margin-left:8px; }
+  .pod-tabs { display:flex; gap:2px; padding:0 10px; border-bottom:1px solid var(--border); }
+  button.tab { border:none; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); padding:8px 12px; font-weight:600; }
+  button.tab:hover { color:var(--text); background:none; }
+  button.tab.on { color:var(--text); border-bottom-color:var(--accent); }
+  button.tab .badge { margin-left:5px; }
+  .badge.cnt { background:var(--hover-strong); color:var(--muted); border-color:transparent; }
+  .chrow .badge.cnt { font-size:10px; }
+  .ag-h.sub { margin-top:18px; }
+  .cm .replies { margin:3px 0 0 29px; font-size:12px; }
+  .cm .replies a { cursor:pointer; font-weight:600; }
+  #thread-panel { display:flex; flex-direction:column; min-height:0; margin-bottom:14px; }
+  #th-list { max-height:52vh; overflow:auto; border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:var(--panel); }
+  #th-list .cm .cm-t { margin-left:29px; }
+  #thread-panel textarea { width:100%; margin-top:8px; resize:vertical; min-height:44px; }
+  #pod-members { padding:14px; overflow:auto; flex:1; min-height:0; max-width:560px; }
+  #board { display:flex; flex-direction:column; flex:1; min-height:0; }
+  .bd-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:10px 14px; border-bottom:1px solid var(--border); }
+  .bd-bar select, .bd-bar input { padding:3px 8px; font-size:12px; }
+  .bd-bar input[type=search] { min-width:150px; flex:1; max-width:280px; }
+  #bd-list { flex:1; min-height:0; overflow:auto; padding:14px; }
+  #bd-list .bd-in { max-width:820px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
+  .bi { border:1px solid var(--border); border-radius:12px; background:var(--panel); padding:12px 14px; }
+  .bi:hover { box-shadow:var(--shadow); }
+  .bi.archived { opacity:.6; }
+  .bi .bh { display:flex; align-items:center; gap:8px; }
+  .bi .ki { width:26px; height:26px; border-radius:8px; background:var(--hover-strong); display:inline-flex; align-items:center; justify-content:center; color:var(--muted); flex:none; }
+  .bi .bt { font-weight:700; font-size:14px; overflow-wrap:anywhere; }
+  .bi .bn { margin:8px 0 0; overflow-wrap:anywhere; font-size:13px; }
+  .bi .bn pre { margin:6px 0; }
+  .bi .bm { margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:12px; color:var(--muted); }
+  .bi .uri { font-family:ui-monospace,Consolas,monospace; font-size:11px; background:var(--pre-bg); border-radius:6px; padding:1px 6px; overflow-wrap:anywhere; }
+  .bi .ba { margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; }
+  .bi .pv { margin-top:10px; border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  .bi .pv pre { margin:0; max-height:300px; overflow:auto; white-space:pre-wrap; word-break:break-all; padding:8px; }
+  .bi .pv img { display:block; max-width:100%; max-height:360px; margin:0 auto; }
+  .st.open { color:var(--accent); border-color:var(--accent); }
+  .st.claimed { color:var(--amber); border-color:var(--amber); background:var(--amber-soft); }
+  .st.done { color:var(--green); border-color:var(--green); background:var(--green-soft); }
+  .st.archived { color:var(--muted); }
+  a.btn { display:inline-block; padding:2px 8px; font-size:12px; border:1px solid var(--border); border-radius:6px; color:var(--text); }
+  a.btn:hover { border-color:var(--accent); text-decoration:none; }
+  .chk { display:inline-flex; align-items:center; gap:5px; margin:2px 10px 2px 0; font-size:12px; }
+
   /* overlays */
+  #podwrap, #bpwrap { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:40; display:none; align-items:flex-start; justify-content:center; padding-top:calc(var(--host-nav-h) + 20px); overflow:auto; }
+  #podwrap.open, #bpwrap.open { display:flex; }
+  #podform, #bpform { width:min(560px,94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; box-shadow:var(--shadow); margin-bottom:30px; }
+  #podform label.f, #bpform label.f { display:block; margin:8px 0 2px; font-size:12px; color:var(--muted); }
+  #podform input[type=text], #podform textarea, #bpform input[type=text], #bpform input[type=url], #bpform textarea, #bpform select { width:100%; }
   #newwrap, #chwrap { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:40; display:none; align-items:flex-start; justify-content:center; padding-top:calc(var(--host-nav-h) + 20px); overflow:auto; }
   #newwrap.open, #chwrap.open { display:flex; }
   #newform, #chform { width:min(560px,94vw); background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; box-shadow:var(--shadow); margin-bottom:30px; }
@@ -190,7 +243,9 @@ _BODY = r"""
       <button id="list-toggle" class="sm ghost" type="button">Hide</button></h2>
     <div id="agents"></div>
     <button id="new-btn" class="primary" type="button" style="width:100%">+ New agent</button>
-    <h2 class="ag-h" style="margin-top:18px">Channels <span class="sp"></span><button id="ch-add" class="sm" type="button" title="New channel">+</button></h2>
+    <h2 class="ag-h" style="margin-top:18px">Pods <span class="sp"></span><button id="pod-add" class="sm" type="button" title="New pod">+</button></h2>
+    <div id="pods"></div>
+    <h2 class="ag-h sub">Channels <span class="sp"></span><button id="ch-add" class="sm" type="button" title="New channel">+</button></h2>
     <div id="channels"></div>
   </div>
   <div class="ag-col center" id="centercol">
@@ -207,12 +262,27 @@ _BODY = r"""
     </div>
     <div class="view" id="chan" hidden>
       <div class="chat-head" id="cn-head"></div>
-      <div id="cm-list"></div>
-      <div class="composer rel">
-        <div id="mpop" hidden></div>
-        <div class="small muted" id="reply-lbl" hidden style="margin-bottom:4px"></div>
-        <textarea id="cmsg" rows="2" placeholder="Message the channel as you (Enter sends, Shift+Enter for a new line, @ to mention)"></textarea>
+      <div class="pod-goal" id="pod-goal" hidden></div>
+      <div class="pod-tabs" id="pod-tabs" hidden></div>
+      <div class="view" id="v-chat">
+        <div id="cm-list"></div>
+        <div class="composer rel">
+          <div id="mpop" hidden></div>
+          <textarea id="cmsg" rows="2" placeholder="Message the channel as you (Enter sends, Shift+Enter for a new line, @ to mention)"></textarea>
+        </div>
       </div>
+      <div class="view" id="board" hidden>
+        <div class="bd-bar">
+          <select id="bf-kind"><option value="">All kinds</option><option value="note">Notes</option><option value="data">Data</option></select>
+          <select id="bf-status"><option value="">Active</option><option value="open">Open</option><option value="claimed">Claimed</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
+          <select id="bf-tag"><option value="">All tags</option></select>
+          <input id="bf-q" type="search" placeholder="Search the board" />
+          <span class="grow"></span>
+          <button id="bd-post" class="primary sm" type="button">+ Post</button>
+        </div>
+        <div id="bd-list"></div>
+      </div>
+      <div class="view" id="pod-members" hidden></div>
     </div>
   </div>
   <div class="ag-col" id="right">
@@ -233,8 +303,14 @@ _BODY = r"""
       </details>
     </div>
     <div id="r-chan" class="acc" hidden>
-      <h2 class="ag-h">Members</h2>
-      <div id="members"></div>
+      <div id="thread-panel" hidden>
+        <h2 class="ag-h"><span id="th-title">Thread</span><span class="sp"></span><button id="th-close" class="sm ghost" type="button">Close</button></h2>
+        <div id="th-list"></div>
+        <textarea id="tmsg" rows="2" placeholder="Reply in thread (Enter sends)"></textarea>
+      </div>
+      <div id="r-empty" class="muted small" hidden>Open a thread from the chat to read and reply here.</div>
+      <div id="members-wrap"><h2 class="ag-h">Members</h2>
+      <div id="members"></div></div>
     </div>
   </div>
 </div>
@@ -243,6 +319,40 @@ _BODY = r"""
   <div class="np-h"><b>Notifications</b><span class="sp grow"></span><button id="np-all" class="sm" type="button">Mark all read</button></div>
   <div id="np-list"></div>
   <label class="np-f small muted"><input type="checkbox" id="desk" /> Enable desktop alerts</label>
+</div>
+
+<div id="podwrap">
+  <form id="podform" autocomplete="off">
+    <h2 class="ag-h">New pod <span class="sp"></span><button type="button" class="sm ghost" id="pod-close">Close</button></h2>
+    <label class="f">Name</label><input id="pod-name" type="text" placeholder="e.g. api-redesign" />
+    <label class="f">Goal (what this pod is for)</label><textarea id="pod-goal-in" rows="4"></textarea>
+    <label class="f">Initial members</label>
+    <div id="pod-mem"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" type="submit" id="pod-go">Create pod</button>
+      <span class="muted small" id="pod-err"></span></div>
+  </form>
+</div>
+
+<div id="bpwrap">
+  <form id="bpform" autocomplete="off">
+    <h2 class="ag-h">Post to the blackboard <span class="sp"></span><button type="button" class="sm ghost" id="bp-close">Close</button></h2>
+    <div class="row"><label class="chk"><input type="radio" name="bp-kind" value="note" checked> Note</label>
+      <label class="chk"><input type="radio" name="bp-kind" value="data"> Data</label></div>
+    <label class="f">Title</label><input id="bp-title" type="text" />
+    <label class="f" id="bp-note-l">Note</label><textarea id="bp-note" rows="3"></textarea>
+    <div id="bp-data" hidden>
+      <label class="f">Source</label>
+      <select id="bp-src"><option value="text">Text content</option><option value="file">File upload</option><option value="uri">URI reference</option></select>
+      <textarea id="bp-text" rows="5" style="margin-top:6px"></textarea>
+      <input id="bp-file" type="file" style="margin-top:6px" hidden />
+      <input id="bp-uri" type="text" placeholder="pod://, file:///, https://..." style="margin-top:6px" hidden />
+    </div>
+    <label class="f">Tags (comma separated)</label><input id="bp-tags" type="text" />
+    <label class="f">For (notify these members)</label>
+    <div id="bp-for"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" type="submit" id="bp-go">Post</button>
+      <span class="muted small" id="bp-err"></span></div>
+  </form>
 </div>
 
 <div id="chwrap">
@@ -292,7 +402,12 @@ let selCh = null;        // selected channel name (mutually exclusive with sel)
 let cur = null;          // full agent (with transcript) for sel
 let items = [];          // transcript items for sel
 let chMsgs = [];         // messages of the selected channel
-let replyTo = null;      // message being replied to in the composer
+let podTab = "chat";     // chat | board | members (pods only)
+let thRoot = null;       // root message id of the open thread (side panel)
+let thMsgs = [];         // messages of the open thread
+let board = [];          // blackboard items of the selected pod
+let goalEdit = false;    // the pod goal is being edited inline
+const previews = {};     // board item id -> {state, kind, text}
 let notifs = [];         // notifications, newest first
 let lastSeq = 0;         // last SSE event seq seen
 const expanded = new Set();
@@ -392,15 +507,18 @@ $("list-toggle").addEventListener("click", () => {
 });
 
 /* ---------- channel list ---------- */
+const isPod = (c) => !!c && c.kind === "pod";
 function renderChannelList() {
-  const box = $("channels");
-  box.innerHTML = S.channels.length ? S.channels.map(c => {
-    const u = c.unread || 0;
-    return `<div class="chrow ${c.name === selCh ? "sel" : ""} ${u ? "unread" : ""}" data-ch="${esc(c.name)}" title="${esc(c.topic)}">
-      <span class="grow ellip">#${esc(c.name)}</span>${u ? `<span class="badge red">${u > 99 ? "99+" : u}</span>` : ""}</div>`;
-  }).join("") : '<div class="muted small">No channels.</div>';
+  const row = (c) => {
+    const u = c.unread || 0, pod = isPod(c);
+    return `<div class="chrow ${c.name === selCh ? "sel" : ""} ${u ? "unread" : ""}" data-ch="${esc(c.name)}" title="${esc(pod ? c.goal : c.topic)}">
+      <span class="grow ellip">${pod ? "" : "#"}${esc(c.name)}</span>${pod && c.open_items ? `<span class="badge cnt" title="Open board items">${c.open_items}</span>` : ""}${u ? `<span class="badge red">${u > 99 ? "99+" : u}</span>` : ""}</div>`;
+  };
+  const pods = S.channels.filter(isPod), chans = S.channels.filter(c => !isPod(c));
+  $("pods").innerHTML = pods.length ? pods.map(row).join("") : '<div class="muted small">No pods yet.</div>';
+  $("channels").innerHTML = chans.length ? chans.map(row).join("") : '<div class="muted small">No channels.</div>';
 }
-$("channels").addEventListener("click", (e) => {
+for (const id of ["channels", "pods"]) $(id).addEventListener("click", (e) => {
   const c = e.target.closest("[data-ch]"); if (c) selectChannel(c.dataset.ch);
 });
 async function pullChannels() {
@@ -442,7 +560,7 @@ window.addEventListener("hashchange", () => {
 });
 
 async function select(id) {
-  sel = id; selCh = null; cur = null; items = []; apprSig = ""; headHtml = ""; acSig = "";
+  sel = id; selCh = null; cur = null; items = []; apprSig = ""; headHtml = ""; acSig = ""; thRoot = null;
   hidePop(); closeNotifs();
   setHash(id ? "agent/" + enc(id) : "");
   renderAll();
@@ -456,9 +574,11 @@ async function select(id) {
   } catch (e) {}
 }
 async function selectChannel(name) {
-  sel = null; cur = null; selCh = name; chMsgs = []; replyTo = null; mSig = ""; hidePop(); closeNotifs();
+  sel = null; cur = null; selCh = name; chMsgs = []; mSig = ""; hidePop(); closeNotifs();
+  thRoot = null; thMsgs = []; podTab = "chat"; goalEdit = false; board = []; tabsHtml = "";
   setHash("channel/" + enc(name));
-  renderAll(); renderMsgs(true); renderReply();
+  renderAll(); renderMsgs(true);
+  if (isPod(selChan())) loadBoard(name);
   try {
     const r = await api(`api/channels/${enc(name)}/messages?limit=200`);
     if (selCh !== name) return;
@@ -788,50 +908,78 @@ function renderChanHead() {
     const a = memberAgent(m);
     return `<span class="chipm" ${a ? `data-agent="${esc(a.id)}" title="${esc(a.name)}: ${esc(statusLabel(a.status))}"` : ""}>${avatar(m.handle)}${esc(m.handle)}</span>`;
   }).join("");
-  h.innerHTML = `<span class="title">#${esc(c.name)}</span>
-    <span class="muted ellip grow" title="${esc(c.topic)}">${esc(c.topic || "")}</span>
-    ${c.name !== "general" ? '<button class="sm bad" data-delch="1">Delete channel</button>' : ""}
-    <div class="row" style="flex-basis:100%;gap:5px">${chips}</div>`;
+  const pod = isPod(c);
+  h.innerHTML = `<span class="title">${pod ? "" : "#"}${esc(c.name)}</span>${pod ? '<span class="badge">pod</span>' : ""}
+    <span class="muted ellip grow" title="${esc(c.topic)}">${esc(pod ? "" : c.topic || "")}</span>
+    ${c.name !== "general" ? `<button class="sm bad" data-delch="1">Delete ${pod ? "pod" : "channel"}</button>` : ""}
+    ${pod ? "" : `<div class="row" style="flex-basis:100%;gap:5px">${chips}</div>`}`;
+  renderPodGoal(); renderPodTabs(); applyChanView();
 }
 $("cn-head").addEventListener("click", async (e) => {
   const chip = e.target.closest("[data-agent]"); if (chip) return select(chip.dataset.agent);
   if (!e.target.closest("[data-delch]")) return;
   const c = selChan(); if (!c) return;
-  if (!confirm(`Delete channel #${c.name} and all its messages?`)) return;
+  if (!confirm(isPod(c) ? `Delete pod ${c.name}, its messages and its blackboard (stored objects too)?` : `Delete channel #${c.name} and all its messages?`)) return;
   try {
     await api(`api/channels/${enc(c.name)}/delete`, {});
     S.channels = S.channels.filter(x => x.name !== c.name); selectDefault();
   } catch (err) {}
 });
-function chMsgHtml(m) {
+function chMsgHtml(m, inThread) {
   const mine = m.sender === creatorName(), ag = senderAgent(m);
   const who = ag ? `<a class="who" data-agent="${esc(ag.id)}" title="Open agent">${esc(m.sender)}</a>` : `<span class="who ${mine ? "me" : ""}">${esc(m.sender)}</span>`;
-  let quote = "";
-  if (m.reply_to != null && m.reply_to !== "") {
-    const q = chMsgs.find(x => x.id === m.reply_to);
-    quote = `<div class="quote ellip">\u21AA ${q ? esc(q.sender) + ": " + esc(String(q.text).replace(/\s+/g, " ").slice(0, 100)) : "#" + esc(m.reply_to)}</div>`;
-  }
+  const n = m.reply_count || 0;
+  const act = inThread ? "" : `<a class="act muted" data-thread="${esc(m.id)}">Reply</a>`;
+  const reps = !inThread && n ? `<div class="replies"><a data-thread="${esc(m.id)}">${n} ${n === 1 ? "reply" : "replies"}</a>${m.last_reply_at ? ` <span class="muted">last ${esc(fmtTime(m.last_reply_at))}</span>` : ""}</div>` : "";
   return `<div class="cm" data-id="${esc(m.id)}"><div class="cm-h">${avatar(m.sender)}${who}<span class="muted">${esc(fmtTime(m.created_at))}</span>
-    <a class="act muted" data-reply="${esc(m.id)}">Reply</a></div>${quote}<div class="cm-t">${hlMentions(md(m.text))}</div></div>`;
+    ${act}</div><div class="cm-t">${hlMentions(md(m.text))}</div>${reps}</div>`;
 }
+const isReply = (m) => m.thread_id != null && m.thread_id !== m.id;
 function renderMsgs(scroll) {
-  const l = $("cm-list");
+  const l = $("cm-list"), roots = chMsgs.filter(m => !isReply(m));
   const atBottom = scroll || l.scrollHeight - l.scrollTop - l.clientHeight < 60;
-  l.innerHTML = selCh ? (chMsgs.length ? chMsgs.map(chMsgHtml).join("") : '<div class="sys">No messages yet.</div>') : "";
+  l.innerHTML = selCh ? (roots.length ? roots.map(m => chMsgHtml(m, false)).join("") : '<div class="sys">No messages yet.</div>') : "";
   if (atBottom) l.scrollTop = l.scrollHeight;
 }
 $("cm-list").addEventListener("click", (e) => {
   const a = e.target.closest("[data-agent]"); if (a) return select(a.dataset.agent);
-  const r = e.target.closest("[data-reply]");
-  if (r) { replyTo = chMsgs.find(m => String(m.id) === r.dataset.reply) || null; renderReply(); $("cmsg").focus(); }
+  const r = e.target.closest("[data-thread]");
+  if (r) openThread(+r.dataset.thread);
 });
-function renderReply() {
-  const l = $("reply-lbl");
-  if (!replyTo) { l.hidden = true; l.innerHTML = ""; return; }
-  l.hidden = false;
-  l.innerHTML = `Replying to ${esc(replyTo.sender)}: ${esc(String(replyTo.text).replace(/\s+/g, " ").slice(0, 80))} <a data-noreply style="cursor:pointer">\u2715</a>`;
+
+/* ---------- threads (side panel) ---------- */
+async function openThread(id) {
+  const name = selCh; if (!name || id == null) return;
+  thRoot = id; thMsgs = []; renderThread(true); applyChanView();
+  try {
+    const r = await api(`api/channels/${enc(name)}/messages?thread_id=${id}&limit=200`);
+    if (selCh !== name || thRoot !== id) return;
+    thMsgs = r.messages || []; thMsgs.forEach(m => seenMsgs.add(name + ":" + m.id));
+    renderThread(true); $("tmsg").focus();
+  } catch (e) {}
 }
-$("reply-lbl").addEventListener("click", (e) => { if (e.target.closest("[data-noreply]")) { replyTo = null; renderReply(); } });
+function closeThread() { thRoot = null; thMsgs = []; applyChanView(); }
+function renderThread(scroll) {
+  const l = $("th-list"); if (thRoot == null) { l.innerHTML = ""; return; }
+  const atBottom = scroll || l.scrollHeight - l.scrollTop - l.clientHeight < 60;
+  const root = thMsgs.find(m => m.id === thRoot);
+  $("th-title").textContent = root ? "Thread: " + root.sender : "Thread";
+  l.innerHTML = thMsgs.length ? thMsgs.map(m => chMsgHtml(m, true)).join("") : '<div class="sys">Loading\u2026</div>';
+  if (atBottom) l.scrollTop = l.scrollHeight;
+}
+$("th-close").addEventListener("click", closeThread);
+$("th-list").addEventListener("click", (e) => { const a = e.target.closest("[data-agent]"); if (a) select(a.dataset.agent); });
+$("tmsg").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  const c = selChan(), text = $("tmsg").value.trim(); if (!c || !text || thRoot == null) return;
+  $("tmsg").value = "";
+  try {
+    const r = await api(`api/channels/${enc(c.name)}/post`, { text, reply_to: thRoot });
+    const m = r && (r.message || (r.id != null ? r : null));
+    if (m) onChannelMessage({ channel: c.name, message: m });
+  } catch (err) { $("tmsg").value = text; }
+});
 
 let readT = null;
 function markRead() {
@@ -850,7 +998,13 @@ function onChannelMessage(ev) {
   const c = S.channels.find(x => x.name === name);
   if (c) c.last_id = Math.max(c.last_id || 0, +m.id || 0);
   if (name === selCh) {
-    if (!chMsgs.some(x => x.id === m.id)) { chMsgs.push(m); renderMsgs(false); }
+    if (!chMsgs.some(x => x.id === m.id)) {
+      chMsgs.push(m);
+      const root = isReply(m) ? chMsgs.find(x => x.id === m.thread_id) : null;
+      if (root && fresh) { root.reply_count = (root.reply_count || 0) + 1; root.last_reply_at = m.created_at; }
+      renderMsgs(false);
+    }
+    if (isReply(m) && thRoot === m.thread_id && !thMsgs.some(x => x.id === m.id)) { thMsgs.push(m); renderThread(false); }
     markRead();
   } else if (c && fresh && m.sender !== creatorName()) c.unread = (c.unread || 0) + 1;
   renderChannelList();
@@ -891,13 +1045,13 @@ $("cmsg").addEventListener("keydown", async (e) => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();
   const c = selChan(), text = $("cmsg").value.trim(); if (!c || !text) return;
-  const body = { text }; if (replyTo) body.reply_to = replyTo.id;
-  $("cmsg").value = ""; const rt = replyTo; replyTo = null; renderReply();
+  const body = { text };
+  $("cmsg").value = "";
   try {
     const r = await api(`api/channels/${enc(c.name)}/post`, body);
     const m = r && (r.message || (r.id != null ? r : null));
     if (m) onChannelMessage({ channel: c.name, message: m });
-  } catch (err) { $("cmsg").value = text; replyTo = rt; renderReply(); }
+  } catch (err) { $("cmsg").value = text; }
 });
 
 /* members panel (channel view) */
@@ -914,7 +1068,7 @@ function renderMembers(force) {
     const a = memberAgent(m);
     if (!a) return `<div class="mrow"><div class="top">${avatar(m.handle)}<span class="grow ellip">${esc(m.handle)}</span><span class="muted small">${m.agent_id ? "missing agent" : "external"}</span></div></div>`;
     return `<div class="mrow"><div class="top">${avatar(m.handle)}<a class="grow ellip" data-agent="${esc(a.id)}" style="cursor:pointer;font-weight:600">${esc(m.handle)}</a>${pill(a.status)}
-      <button class="sm bad" type="button" data-mrm="${esc(a.id)}" title="Remove from channel">\u2715</button></div>
+      <button class="sm bad" type="button" data-mrm="${esc(a.id)}" title="Remove from ${isPod(c) ? "pod" : "channel"}">\u2715</button></div>
       <div class="row small" style="margin-top:5px"><span class="muted">notify</span>${notifySelect(`data-mn="${esc(a.id)}"`, m.notify || "mentions")}</div></div>`;
   }).join("") || '<div class="muted small">No members.</div>') +
     '<h3>Add agent</h3>' + (rest.length ? `<div class="ach"><select data-madd class="grow">${rest.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join("")}</select>
@@ -951,6 +1105,255 @@ $("chform").addEventListener("submit", async (e) => {
     await pullChannels();
     selectChannel((r && r.name) || name.toLowerCase());
   } catch (err) { $("ch-err").textContent = err.message; }
+});
+
+/* ---------- pods: goal, tabs, view layout ---------- */
+let tabsHtml = "";
+$("pod-members").classList.add("acc");
+function applyChanView() {
+  const c = selChan(), pod = isPod(c);
+  if (!pod) podTab = "chat";
+  $("pod-goal").hidden = !pod; $("pod-tabs").hidden = !pod;
+  $("v-chat").hidden = podTab !== "chat"; $("board").hidden = podTab !== "board"; $("pod-members").hidden = podTab !== "members";
+  const wrap = $("members-wrap"), want = pod && podTab === "members" ? $("pod-members") : $("r-chan");
+  if (wrap.parentNode !== want) { want.appendChild(wrap); mSig = ""; renderMembers(true); }
+  wrap.hidden = pod && podTab !== "members";
+  $("thread-panel").hidden = thRoot == null;
+  $("r-empty").hidden = !(pod && thRoot == null && podTab !== "members");
+}
+function renderPodTabs() {
+  const c = selChan(); if (!isPod(c)) return;
+  const html = [["chat", "Chat"], ["board", "Blackboard"], ["members", "Members"]].map(([k, l]) =>
+    `<button type="button" class="tab ${podTab === k ? "on" : ""}" data-tab="${k}">${l}${k === "board" && c.open_items ? `<span class="badge cnt">${c.open_items}</span>` : ""}${k === "members" ? `<span class="badge cnt">${(c.members || []).length}</span>` : ""}</button>`).join("");
+  if (html !== tabsHtml) { tabsHtml = html; $("pod-tabs").innerHTML = html; }
+}
+$("pod-tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]"); if (!b) return;
+  podTab = b.dataset.tab; renderPodTabs(); applyChanView();
+  if (podTab === "board") renderBoard(); else if (podTab === "chat") renderMsgs(true);
+});
+function renderPodGoal() {
+  const c = selChan(); if (!isPod(c) || goalEdit) return;
+  $("pod-goal").innerHTML = `<div class="row"><b class="small muted">GOAL</b><a class="ed" data-goaled>Edit</a></div><div class="gtxt">${c.goal ? hlMentions(md(c.goal)) : '<span class="muted">No goal yet. Edit to describe what this pod is for.</span>'}</div>`;
+}
+$("pod-goal").addEventListener("click", async (e) => {
+  const c = selChan(); if (!isPod(c)) return;
+  if (e.target.closest("[data-goaled]")) {
+    goalEdit = true;
+    $("pod-goal").innerHTML = `<textarea id="goal-ta" rows="4"></textarea><div class="row" style="margin-top:6px"><button class="sm primary" type="button" data-goalsave>Save</button><button class="sm" type="button" data-goalcancel>Cancel</button></div>`;
+    $("goal-ta").value = c.goal || ""; $("goal-ta").focus();
+  } else if (e.target.closest("[data-goalcancel]")) { goalEdit = false; renderPodGoal(); }
+  else if (e.target.closest("[data-goalsave]")) {
+    const goal = $("goal-ta").value;
+    try { await api("api/channels", { name: c.name, kind: "pod", goal }); c.goal = goal.trim(); goalEdit = false; renderPodGoal(); pullChannelsSoon(); } catch (err) {}
+  }
+});
+
+/* new pod dialog */
+function closePodDialog() { $("podwrap").classList.remove("open"); }
+$("pod-add").addEventListener("click", () => {
+  $("pod-err").textContent = "";
+  $("pod-mem").innerHTML = S.agents.length ? S.agents.map(a => `<div class="ach"><label class="chk grow"><input type="checkbox" data-pm="${esc(a.id)}"><span>${esc(a.name)}</span></label>${notifySelect(`data-pmn="${esc(a.id)}"`, "mentions")}</div>`).join("") : '<div class="muted small">No agents yet; add them later from the Members tab.</div>';
+  $("podwrap").classList.add("open"); $("pod-name").focus();
+});
+$("pod-close").addEventListener("click", closePodDialog);
+$("podwrap").addEventListener("mousedown", (e) => { if (e.target === $("podwrap")) closePodDialog(); });
+$("podform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("pod-name").value.trim().replace(/^#/, ""); if (!name) { $("pod-err").textContent = "Name is required."; return; }
+  $("pod-go").disabled = true;
+  try {
+    const r = await api("api/channels", { name, kind: "pod", goal: $("pod-goal-in").value.trim() });
+    const pod = (r && r.name) || name.toLowerCase();
+    for (const cb of $("pod-mem").querySelectorAll("[data-pm]:checked")) {
+      const id = cb.dataset.pm, n = $("pod-mem").querySelector(`[data-pmn="${CSS.escape(id)}"]`);
+      try { await MCPHost.api(`api/channels/${enc(pod)}/members`, { agent_id: id, notify: n ? n.value : "mentions" }); } catch (err) { MCPHost.toast(err.message); }
+    }
+    closePodDialog(); $("pod-name").value = ""; $("pod-goal-in").value = "";
+    await pullChannels(); selectChannel(pod);
+  } catch (err) { $("pod-err").textContent = err.message; }
+  $("pod-go").disabled = false;
+});
+
+/* ---------- blackboard ---------- */
+async function loadBoard(name) {
+  try {
+    const r = await api(`api/channels/${enc(name)}/board?limit=200`);
+    if (selCh !== name) return;
+    board = r.items || [];
+  } catch (e) {}
+  renderBoard();
+}
+function applyItem(it) {
+  const i = board.findIndex(x => x.id === it.id);
+  if (i >= 0) board[i] = it; else board.push(it);
+  renderBoard();
+}
+function onBoardEvent(ev) {
+  const it = ev.item;
+  if (it && ev.pod === selCh) {
+    if (ev.type === "board_item_deleted") { board = board.filter(x => x.id !== it.id); delete previews[it.id]; renderBoard(); }
+    else applyItem(it);
+  }
+  pullChannelsSoon();
+}
+const fmtSize = (n) => n == null || n === "" ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+const objUrl = (uri) => "api/objects?uri=" + enc(uri);
+function itemName(it) { return it.title || String(it.uri || "").split("/").pop() || "item-" + it.id; }
+function filteredBoard() {
+  const kind = $("bf-kind").value, st = $("bf-status").value, tag = $("bf-tag").value, q = $("bf-q").value.trim().toLowerCase();
+  return board.filter(it => {
+    if (kind && it.kind !== kind) return false;
+    if (st === "" ? it.status === "archived" : st !== "all" && it.status !== st) return false;
+    if (tag && !(it.tags || []).includes(tag)) return false;
+    if (q && ![it.title, it.note, it.author, it.uri, it.mime, (it.tags || []).join(" ")].join("\n").toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => b.id - a.id);
+}
+function previewHtml(it) {
+  const p = previews[it.id]; if (!p) return "";
+  if (p.state === "loading") return '<div class="pv"><pre class="muted">loading\u2026</pre></div>';
+  if (p.state === "error") return `<div class="pv"><pre class="muted">${esc(p.text)}</pre></div>`;
+  if (p.kind === "image") return `<div class="pv"><img src="${esc(objUrl(it.uri))}" alt="${esc(itemName(it))}"></div>`;
+  if (p.kind === "text") return `<div class="pv"><pre>${esc(p.text)}</pre></div>`;
+  return '<div class="pv"><pre class="muted">No inline preview for this type. Use Download.</pre></div>';
+}
+function itemHtml2(it) {
+  const data = it.kind === "data", uri = it.uri || "", st = it.status || "open";
+  const resolvable = uri.startsWith("pod://") || uri.startsWith("file://");
+  const act = [];
+  if (st === "open") act.push(["claim", "Claim"]);
+  if (st === "claimed") act.push(["release", "Release"]);
+  if (st === "open" || st === "claimed") act.push(["done", "Mark done"]);
+  if (st === "done" || st === "archived") act.push(["reopen", "Reopen"]);
+  if (st !== "archived") act.push(["archive", "Archive"]);
+  act.push(["comment", it.thread_id ? "Open thread" : "Comment"]);
+  if (data && resolvable) act.push(["preview", previews[it.id] ? "Hide preview" : "Preview"]);
+  const dl = data && uri.startsWith("pod://") ? `<a class="btn" href="${esc(objUrl(uri))}" download="${esc(itemName(it))}">Download</a>` : "";
+  const open = data && /^https?:\/\//.test(uri) ? `<a class="btn" href="${esc(uri)}" target="_blank" rel="noopener noreferrer">Open</a>` : "";
+  return `<div class="bi ${esc(st)}" data-bid="${esc(it.id)}">
+    <div class="bh"><span class="ki" title="${esc(it.kind)}">${data ? "\u25A3" : "\u25A4"}</span>
+      <span class="bt grow">${esc(it.title || (data ? "(untitled data)" : "Note"))}</span>
+      <span class="st ${esc(st)}">${esc(st)}</span>${it.claimed_by ? `<span class="chipm" title="Claimed by">${avatar(it.claimed_by)}${esc(it.claimed_by)}</span>` : ""}</div>
+    ${it.note ? `<div class="bn">${hlMentions(md(it.note))}</div>` : ""}
+    <div class="bm"><span>${esc(it.author)}</span><span>${esc(fmtTime(it.created_at))}</span>
+      ${it.mime ? `<span class="chip">${esc(it.mime)}</span>` : ""}${it.size != null ? `<span>${esc(fmtSize(it.size))}</span>` : ""}
+      ${(it.tags || []).map(t => `<span class="chip">#${esc(t)}</span>`).join("")}
+      ${(it.for || []).length ? `<span>for ${(it.for || []).map(h => "@" + esc(h)).join(" ")}</span>` : ""}</div>
+    ${uri ? `<div class="bm"><span class="uri">${esc(uri)}</span><button class="sm ghost" type="button" data-bact="copy">Copy</button></div>` : ""}
+    <div class="ba">${act.map(([k, l]) => `<button class="sm" type="button" data-bact="${k}">${l}</button>`).join("")}${dl}${open}
+      <button class="sm bad" type="button" data-bact="delete">Delete</button></div>
+    ${previewHtml(it)}</div>`;
+}
+function renderBoard() {
+  if (!isPod(selChan())) return;
+  const tags = [...new Set(board.flatMap(it => it.tags || []))].sort(), tsel = $("bf-tag"), cur = tsel.value;
+  const topts = '<option value="">All tags</option>' + tags.map(t => `<option value="${esc(t)}" ${t === cur ? "selected" : ""}>#${esc(t)}</option>`).join("");
+  if (tsel.innerHTML !== topts) { tsel.innerHTML = topts; tsel.value = tags.includes(cur) ? cur : ""; }
+  const list = filteredBoard(), l = $("bd-list"), top = l.scrollTop;
+  l.innerHTML = '<div class="bd-in">' + (list.length ? list.map(itemHtml2).join("") :
+    `<div class="sys">${board.length ? "No items match the filters." : "The blackboard is empty. Post a note or some data for the members."}</div>`) + "</div>";
+  l.scrollTop = top;
+}
+for (const id of ["bf-kind", "bf-status", "bf-tag"]) $(id).addEventListener("change", renderBoard);
+$("bf-q").addEventListener("input", renderBoard);
+
+async function togglePreview(it) {
+  if (previews[it.id]) { delete previews[it.id]; renderBoard(); return; }
+  previews[it.id] = { state: "loading" }; renderBoard();
+  try {
+    const r = await fetch(objUrl(it.uri), { credentials: "same-origin" });
+    if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.json()).error || m; } catch (e) {} throw new Error(m); }
+    const ct = (r.headers.get("Content-Type") || it.mime || "").toLowerCase();
+    if (ct.startsWith("image/")) previews[it.id] = { state: "ok", kind: "image" };
+    else if (/^text\/|json|xml|yaml|csv|javascript|markdown|x-sh/.test(ct)) {
+      let t = await r.text(); if (t.length > 20000) t = t.slice(0, 20000) + "\n\u2026 (truncated, download for the rest)";
+      previews[it.id] = { state: "ok", kind: "text", text: t };
+    } else previews[it.id] = { state: "ok", kind: "other" };
+  } catch (e) { previews[it.id] = { state: "error", text: "Cannot preview: " + e.message }; }
+  if (board.some(x => x.id === it.id)) renderBoard();
+}
+async function commentItem(it) {
+  if (it.thread_id) { podTab = "chat"; renderPodTabs(); applyChanView(); renderMsgs(true); return openThread(it.thread_id); }
+  const text = prompt(`Comment on "${itemName(it)}" (opens a thread in the pod chat):`, "");
+  if (!text || !text.trim()) return;
+  const r = await api(`api/board/${it.id}/comment`, { text: text.trim() });
+  if (r && r.item) applyItem(r.item);
+  const tid = r && r.item && r.item.thread_id;
+  if (tid) { podTab = "chat"; renderPodTabs(); applyChanView(); renderMsgs(true); openThread(tid); }
+}
+$("bd-list").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-bact]"), card = e.target.closest("[data-bid]"); if (!b || !card) return;
+  const it = board.find(x => String(x.id) === card.dataset.bid); if (!it) return;
+  const act = b.dataset.bact, STATUS = { claim: "claimed", release: "open", done: "done", reopen: "open", archive: "archived" };
+  try {
+    if (STATUS[act]) { const r = await api(`api/board/${it.id}/update`, { status: STATUS[act] }); if (r && r.item) applyItem(r.item); }
+    else if (act === "delete") {
+      if (!confirm(`Delete "${itemName(it)}"${(it.uri || "").startsWith("pod://") ? " and its stored object" : ""}? This cannot be undone.`)) return;
+      await api(`api/board/${it.id}/delete`, {});
+      board = board.filter(x => x.id !== it.id); delete previews[it.id]; renderBoard(); pullChannelsSoon();
+    }
+    else if (act === "comment") await commentItem(it);
+    else if (act === "preview") await togglePreview(it);
+    else if (act === "copy") {
+      try { await navigator.clipboard.writeText(it.uri); MCPHost.toast("URI copied"); }
+      catch (err) { const ta = document.createElement("textarea"); ta.value = it.uri; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); MCPHost.toast("URI copied"); } catch (e2) { MCPHost.toast(it.uri); } ta.remove(); }
+    }
+  } catch (err) {}
+});
+
+/* post form */
+const bpKind = () => document.querySelector('input[name="bp-kind"]:checked').value;
+function bpSync() {
+  const data = bpKind() === "data", src = $("bp-src").value;
+  $("bp-data").hidden = !data; $("bp-note-l").textContent = data ? "Note (what it is, format, how to use it)" : "Note";
+  $("bp-text").hidden = src !== "text"; $("bp-file").hidden = src !== "file"; $("bp-uri").hidden = src !== "uri";
+}
+document.querySelectorAll('input[name="bp-kind"]').forEach(r => r.addEventListener("change", bpSync));
+$("bp-src").addEventListener("change", bpSync);
+function closeBpDialog() { $("bpwrap").classList.remove("open"); }
+$("bd-post").addEventListener("click", () => {
+  const c = selChan(); if (!isPod(c)) return;
+  $("bp-err").textContent = ""; bpSync();
+  const hs = (c.members || []).map(m => m.handle).filter(h => h && h !== creatorName());
+  $("bp-for").innerHTML = hs.length ? hs.map(h => `<label class="chk"><input type="checkbox" data-bfor="${esc(h)}">@${esc(h)}</label>`).join("") : '<span class="muted small">No other members yet.</span>';
+  $("bpwrap").classList.add("open"); $("bp-title").focus();
+});
+$("bp-close").addEventListener("click", closeBpDialog);
+$("bpwrap").addEventListener("mousedown", (e) => { if (e.target === $("bpwrap")) closeBpDialog(); });
+function readB64(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result).split(",")[1] || "");
+    fr.onerror = () => rej(new Error("Could not read the file"));
+    fr.readAsDataURL(file);
+  });
+}
+$("bpform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const c = selChan(), err = $("bp-err"); if (!isPod(c)) return;
+  const kind = bpKind(), note = $("bp-note").value.trim(), title = $("bp-title").value.trim(), src = $("bp-src").value;
+  const body = { kind, title, note, tags: $("bp-tags").value.split(",").map(t => t.trim().replace(/^#/, "")).filter(Boolean),
+    for: [...$("bp-for").querySelectorAll("[data-bfor]:checked")].map(x => x.dataset.bfor) };
+  err.textContent = "";
+  if (!note) { err.textContent = "A note is required."; return; }
+  try {
+    if (kind === "data") {
+      if (src === "text") { if (!$("bp-text").value) { err.textContent = "Enter the content."; return; } body.content = $("bp-text").value; body.mime = "text/plain"; }
+      else if (src === "file") {
+        const f = $("bp-file").files[0]; if (!f) { err.textContent = "Choose a file."; return; }
+        body.content_base64 = await readB64(f); body.filename = f.name; if (f.type) body.mime = f.type;
+      } else { body.uri = $("bp-uri").value.trim(); if (!body.uri) { err.textContent = "Enter a URI."; return; } }
+      if (!title && src !== "file") { err.textContent = "A title is required for data."; return; }
+    }
+    $("bp-go").disabled = true;
+    const r = await api(`api/channels/${enc(c.name)}/board`, body);
+    if (r && r.item) applyItem(r.item);
+    closeBpDialog();
+    for (const id of ["bp-title", "bp-note", "bp-text", "bp-uri", "bp-tags", "bp-file"]) $(id).value = "";
+    pullChannelsSoon();
+  } catch (ex) { err.textContent = ex.message; }
+  $("bp-go").disabled = false;
 });
 
 /* ---------- notifications ---------- */
@@ -1137,6 +1540,7 @@ function handleEvent(ev) {
     case "approval_resolved":
       S.pending = S.pending.filter(p => p.id !== ev.id); renderApprovals(); renderList(); break;
     case "channel_message": onChannelMessage(ev); break;
+    case "board_item": case "board_item_updated": case "board_item_deleted": onBoardEvent(ev); break;
     case "channel_members": {
       const c = S.channels.find(x => x.name === ev.channel);
       if (c && Array.isArray(ev.members)) { c.members = ev.members; if (c.name === selCh) { renderChanHead(); renderMembers(); } else renderAgentChans(); }
