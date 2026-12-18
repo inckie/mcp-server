@@ -14,7 +14,7 @@ from mcp_host.plugins.agents.web_ui import render_agents_page
 from mcp_host.web import WebRequest
 
 _CREATE_FIELDS = ("backend", "name", "cwd", "model", "tools", "dirs", "approval_mode", "prompt", "config",
-                  "channels", "access")
+                  "channels", "access", "tool_modes")
 
 
 class AgentsWeb:
@@ -28,15 +28,18 @@ class AgentsWeb:
         m = self._manager
         rules = [{**r, "agent_id": r["task_id"]} for r in self._broker.list_rules()]
         toolbox = m.toolbox
+        catalog = toolbox.catalog() if toolbox else []
+        agents = [{**a, "custom_rules": m.custom_rules(a["id"], catalog)} for a in m.summaries()]
+        pending = [{**p, "toolbox": m.toolbox_of(p["tool_name"])} for p in self._broker.list_pending()]
         return {
             "version": m.version,
-            "agents": m.summaries(),
-            "pending": self._broker.list_pending(),
+            "agents": agents,
+            "pending": pending,
             "rules": rules,
             "backends": m.backend_info(),
             "host_tools": [
-                {"name": e["name"], "plugin": e["plugin"], "description": e["description"]}
-                for e in (toolbox.catalog() if toolbox else [])
+                {"name": e["name"], "mcp_name": e["mcp_name"], "plugin": e["plugin"], "description": e["description"]}
+                for e in catalog
             ],
             "channels": m.channels.state(),
             "notifications_unread": m.notifications.unread_count(),
@@ -163,12 +166,14 @@ class AgentsWeb:
             m.bump()
             result = {"marked": marked, "unread": m.notifications.unread_count()}
         elif route == "api/decide":
-            result = b.decide(
+            result = m.decide(
                 str(body.get("id", "")),
                 str(body.get("decision", "")),
                 remember=str(body.get("remember", "none")),
                 pattern=body.get("pattern") or None,
                 note=str(body.get("note", "") or ""),
+                scope=body.get("scope") or None,
+                share=str(body.get("share") or "agent"),
             )
         elif route == "api/rules":
             result = b.add_rule(
@@ -198,7 +203,8 @@ class AgentsWeb:
             m.start(agent_id)
         elif action == "access":
             m.set_access(agent_id, body.get("tools"), body.get("dirs"), body.get("approval_mode"),
-                         builtin=body.get("builtin"), self_join=body.get("self_join"))
+                         builtin=body.get("builtin"), self_join=body.get("self_join"),
+                         tool_modes=body.get("tool_modes"))
         elif action == "config":
             m.set_config(agent_id, str(body.get("configId", "")), str(body.get("value", "")))
         elif action == "delete":

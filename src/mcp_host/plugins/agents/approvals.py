@@ -368,10 +368,26 @@ class ApprovalBroker:
         pattern: str | None = None,
         reason: str = "",
         note: str = "",
+        scope: str | None = None,
+        share: str = "agent",
+        tool_glob: str | None = None,
     ) -> dict[str, Any]:
-        """Answer a pending request. remember: none | agent | task (alias of agent) | always."""
+        """Answer a pending request. remember: none | agent | task (alias of agent) | always.
+
+        `scope` (when given) replaces `remember`: "call" (just this call), "pattern" (tool + pattern, the suggested
+        one unless `pattern` is set), "tool" (this tool, any arguments) or "toolbox" (every tool matching
+        `tool_glob`, any arguments). `share` is "agent" (this agent only) or "all" for the rules it saves.
+        """
         if decision not in (ALLOW, DENY):
             raise ValueError("decision must be 'allow' or 'deny'")
+        if scope is not None:
+            if scope not in ("call", "pattern", "tool", "toolbox"):
+                raise ValueError("scope must be call, pattern, tool or toolbox")
+            if share not in ("agent", "all"):
+                raise ValueError("share must be agent or all")
+            if scope == "toolbox" and not tool_glob:
+                raise ValueError("toolbox scope needs a tool glob")
+            remember = "none" if scope == "call" else ("agent" if share == "agent" else "always")
         if remember not in ("none", "agent", "task", "always"):
             raise ValueError("remember must be none, agent, task or always")
         with self._lock:
@@ -380,9 +396,16 @@ class ApprovalBroker:
                 raise KeyError(f"No pending request {request_id}")
             rule = None
             if remember != "none":
+                if scope == "tool":
+                    rule_tool, rule_pattern = req.tool_name, "*"
+                elif scope == "toolbox":
+                    rule_tool, rule_pattern = tool_glob or req.tool_name, "*"
+                else:
+                    rule_tool = req.tool_name
+                    rule_pattern = pattern if pattern else suggest_pattern(req.tool_name, req.subject)
                 rule = self.add_rule(
-                    tool=req.tool_name,
-                    pattern=pattern if pattern else suggest_pattern(req.tool_name, req.subject),
+                    tool=rule_tool,
+                    pattern=rule_pattern,
                     decision=decision,
                     task_id=req.task_id if remember in ("task", "agent") else "",
                 )
@@ -393,17 +416,31 @@ class ApprovalBroker:
                 default += f": {req.note}"
             req.reason = reason or default
             req.event.set()
-            # Release any other waiting calls the new rule now covers.
             if rule is not None:
-                for other in list(self._pending.values()):
-                    if other is req or other.event.is_set():
-                        continue
-                    d, r = self.evaluate(other.tool_name, other.tool_input, other.task_id, kind=other.kind, mode=other.mode)
-                    if d != ASK:
-                        other.decision, other.reason = d, r
-                        other.event.set()
+                self.release_covered(skip=req)
             self._bump()
         return {"id": request_id, "decision": decision, "rule": rule}
+
+    def release_covered(
+        self, skip: PendingRequest | None = None, resolver: Callable[[PendingRequest], tuple[str, str] | None] | None = None
+    ) -> int:
+        """Answer waiting calls that rules (or `resolver`, e.g. the agent's access policy) now decide. Returns how many."""
+        released = 0
+        with self._lock:
+            for other in list(self._pending.values()):
+                if other is skip or other.event.is_set():
+                    continue
+                decided = resolver(other) if resolver else None
+                if decided is None:
+                    d, r = self.evaluate(other.tool_name, other.tool_input, other.task_id, kind=other.kind, mode=other.mode)
+                    decided = None if d == ASK else (d, r)
+                if decided is not None:
+                    other.decision, other.reason = decided
+                    other.event.set()
+                    released += 1
+            if released:
+                self._bump()
+        return released
 
     def cancel_task_requests(self, task_id: str) -> None:
         """Deny everything this task / agent is waiting on."""

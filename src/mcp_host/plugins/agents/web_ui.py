@@ -153,10 +153,41 @@ _STYLE = r"""
   a.refresh { cursor:pointer; margin-left:6px; text-decoration:none; }
   .acc label.t { display:flex; align-items:flex-start; gap:6px; font-size:12px; padding:1px 0 1px 4px; }
   .acc label.t span { overflow-wrap:anywhere; }
-  .acc .dir { display:flex; gap:6px; align-items:center; margin-bottom:5px; }
-  .acc .dir code { flex:1; min-width:0; overflow-wrap:anywhere; font-size:12px; }
+  .acc .dir { display:flex; gap:6px; align-items:center; margin-bottom:5px; min-width:0; }
+  .acc .dir code { flex:1 1 0; min-width:0; font-size:12px; font-family:ui-monospace,Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; direction:ltr; }
+  .acc .dir select, .acc .frow select, #newform .acc .dir select, #newform .acc .frow select { flex:none; width:110px; }
+  .acc .dir button, .acc .frow button { flex:none; }
+  .acc .dir .lock { flex:none; width:110px; text-align:center; }
+  .acc .frow { display:flex; gap:6px; align-items:center; min-width:0; margin-top:4px; }
+  .acc .frow input[type=text], #newform .acc .frow input[type=text] { flex:1 1 0; min-width:0; width:auto; }
   .acc select, .acc input[type=text] { padding:2px 6px; font-size:12px; }
   .acc input[type=checkbox] { padding:0; }
+  .acc .grp.bi { display:block; }
+  .acc .grp.bi .gh .cnt { margin-left:auto; }
+  .acc details.grp > summary .ctl { margin-left:auto; display:flex; align-items:center; gap:6px; flex:none; }
+  .acc details.grp > summary .nm { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc details.grp > summary .cnt { margin-left:0; }
+  .acc select.mode, #newform .acc select.mode { width:auto; }
+  .acc .trow { display:flex; align-items:center; gap:6px; font-size:12px; padding:2px 0 2px 4px; min-width:0; }
+  .acc .trow label { flex:1 1 0; min-width:0; display:flex; align-items:center; gap:6px; }
+  .acc .trow label span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc .trow select, #newform .acc .trow select { flex:none; width:auto; max-width:150px; }
+  .acc .trow select.custom { border-color:var(--amber); color:var(--amber); }
+  .acc .trow a.rl { cursor:pointer; font-size:11px; flex:none; }
+  .acc .trow.off > label span { color:var(--muted); }
+  .acc .trow.off select { visibility:hidden; }
+  .sw { position:relative; display:inline-block; width:28px; height:16px; flex:none; }
+  .sw input { opacity:0; width:0; height:0; position:absolute; }
+  .sw i { position:absolute; inset:0; border-radius:999px; background:var(--border); cursor:pointer; transition:background .15s; }
+  .sw i::after { content:""; position:absolute; left:2px; top:2px; width:12px; height:12px; border-radius:50%; background:#fff; transition:left .15s; }
+  .sw input:checked + i { background:var(--accent); }
+  .sw input:checked + i::after { left:14px; }
+  .sw input.part + i { background:var(--accent); opacity:.55; }
+  .sw input:disabled + i { opacity:.4; cursor:default; }
+  .appr .grpbtn { display:inline-flex; gap:0; align-items:stretch; }
+  .appr .grpbtn button { border-top-right-radius:0; border-bottom-right-radius:0; }
+  .appr .grpbtn select { border-top-left-radius:0; border-bottom-left-radius:0; border-left:0; font-size:12px; padding:2px 4px; }
+  .rfilter { display:inline-flex; gap:6px; align-items:center; margin:4px 0; }
   table.rules { font-size:12px; }
   table.rules td, table.rules th { padding:3px 4px; }
   .d-allow { color:var(--green); } .d-deny { color:var(--red); }
@@ -700,6 +731,7 @@ $("msg").addEventListener("keydown", async (e) => {
 
 /* ---------- approvals ---------- */
 let apprSig = "";
+function shareSel() { return '<select class="share sm" title="Who the saved rule applies to"><option value="agent">this agent</option><option value="all">all agents</option></select>'; }
 function renderApprovals(force) {
   const list = S.pending.filter(p => p.agent_id === sel);
   const sig = sel + "|" + list.map(p => p.id).join(",");
@@ -711,10 +743,13 @@ function renderApprovals(force) {
       <pre>${esc(r.subject || JSON.stringify(r.tool_input, null, 2))}</pre>
       ${(r.locations || []).length ? `<div class="small muted">${esc((r.locations || []).map(l => typeof l === "string" ? l : l.path).join(", "))}</div>` : ""}
       <div class="row" style="margin-top:6px">
-        <button class="allow sm" data-d="allow" data-r="none">Allow once</button>
-        <button class="allow sm" data-d="allow" data-r="agent">Allow for this agent</button>
-        <button class="allow sm" data-d="allow" data-r="always">Always allow</button>
-        <input class="pat sm" type="text" value="${esc(r.suggested_pattern)}" title="Pattern saved by the 'for this agent' / 'Always' buttons" />
+        <button class="allow sm" data-d="allow" data-s="call">Allow once</button>
+        <span class="grpbtn"><button class="allow sm" data-d="allow" data-s="tool" title="Allow ${esc(r.tool_name)} with any arguments">Allow this tool (any arguments)</button>${shareSel()}</span>
+        ${r.toolbox ? `<span class="grpbtn"><button class="allow sm" data-d="allow" data-s="toolbox" title="Allow every tool of ${esc(r.toolbox.label)}">Allow whole toolbox: ${esc(r.toolbox.label)}</button>${shareSel()}</span>` : ""}
+      </div>
+      <div class="row" style="margin-top:6px">
+        <span class="grpbtn"><button class="allow sm" data-d="allow" data-s="pattern" title="Allow only calls matching this pattern">Allow matching pattern</button>${shareSel()}</span>
+        <input class="pat sm" type="text" value="${esc(r.suggested_pattern)}" title="Pattern saved by 'Allow matching pattern'" />
       </div>
       <div class="row" style="margin-top:6px">
         <button class="deny sm" data-d="deny" data-r="none">Deny</button>
@@ -724,7 +759,10 @@ function renderApprovals(force) {
 $("approvals").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-d]"); if (!b) return;
   const box = b.closest(".appr");
-  const body = { id: box.dataset.id, decision: b.dataset.d, remember: b.dataset.r, pattern: box.querySelector(".pat").value };
+  const body = { id: box.dataset.id, decision: b.dataset.d, scope: b.dataset.s || "call" };
+  const share = b.closest(".grpbtn") && b.closest(".grpbtn").querySelector(".share");
+  if (share) body.share = share.value;
+  if (body.scope === "pattern") body.pattern = box.querySelector(".pat").value;
   if (b.dataset.note) {
     const note = prompt("Note for the agent (it will re-plan with this):", "");
     if (note === null) return;
@@ -736,38 +774,58 @@ $("approvals").addEventListener("click", async (e) => {
 
 /* ---------- access editor (shared by the live panel and the new-agent form) ---------- */
 const openGroups = new Set();   // expanded host-tool groups, kept across re-renders
-function makeAccess(box, getModel, getCwd, onChange) {
+const perToolGroups = new Set(); // toolboxes the user switched to "Per tool"
+let rulesFilter = "";            // tool id ("plugin.capability") the rules list is filtered to
+function makeAccess(box, getModel, getCwd, onChange, getCustom) {
+  const customOf = () => (getCustom && getCustom()) || {};
+  const modeOf = (m, p, name) => (m.tool_modes || {})[name] || (m.tool_modes || {})[p + ".*"] || (m.tool_modes || {})["*"] || "allow";
+  const granted = (m, p, name) => m.tools.includes(p + ".*") || m.tools.includes(name) || m.tools.includes("*");
   function render() {
     const m = getModel(); if (!m) { box.innerHTML = '<div class="muted small">Select an agent.</div>'; return; }
-    const cwd = getCwd();
+    m.tool_modes = m.tool_modes || {};
+    const cwd = getCwd(), custom = customOf();
     const byPlugin = {};
     (S.host_tools || []).forEach(t => { (byPlugin[t.plugin] = byPlugin[t.plugin] || []).push(t); });
-    const has = (n) => m.tools.includes(n);
     const tools = Object.keys(byPlugin).sort().map(p => {
-      const all = has(p + ".*"), list = byPlugin[p];
-      const n = list.filter(t => has(t.name)).length;
-      const count = all || (n === list.length && n > 0) ? "all" : `${n}/${list.length}`;
+      const list = byPlugin[p], on = list.filter(t => granted(m, p, t.name));
+      const n = on.length, all = n === list.length && n > 0;
+      const modes = new Set(on.map(t => modeOf(m, p, t.name)));
+      const mixed = modes.size > 1 || on.some(t => custom[t.name]);
+      const sel = perToolGroups.has(p) || mixed ? "per" : (modes.has("ask") ? "ask" : "allow");
+      const rows = list.map(t => {
+        const g = granted(m, p, t.name), c = custom[t.name], md = modeOf(m, p, t.name);
+        const tip = c ? "Custom approval rules:\n" + c.join("\n") + "\n(base mode: " + (md === "ask" ? "ask before running" : "always allow") + ")" : "";
+        return `<div class="trow ${g ? "" : "off"}"><label title="${esc(t.description)}"><input type="checkbox" data-tool="${esc(t.name)}" ${g ? "checked" : ""}><span>${esc(t.name.slice(p.length + 1) || t.name)}</span></label>
+          ${c ? `<a class="rl muted" data-rules="${esc(t.name)}" title="Show these rules in the Rules list">rules</a>` : ""}
+          <select data-tmode="${esc(t.name)}" class="${c ? "custom" : ""}" ${c ? `title="${esc(tip)}"` : ""}>
+            ${c ? `<option value="custom" selected>Custom rule</option>` : ""}
+            <option value="ask" ${!c && md === "ask" ? "selected" : ""}>Ask before running</option>
+            <option value="allow" ${!c && md === "allow" ? "selected" : ""}>Always allow</option></select></div>`;
+      }).join("");
       return `<details class="grp" data-grp="${esc(p)}" ${openGroups.has(p) ? "open" : ""}>
-        <summary><input type="checkbox" data-all="${esc(p)}" title="Grant every tool of ${esc(p)}" onclick="event.stopPropagation()" ${all ? "checked" : ""}><span>${esc(p)}</span><span class="cnt muted small">${count}</span></summary>` +
-        list.map(t => `<label class="t" title="${esc(t.description)}"><input type="checkbox" data-tool="${esc(t.name)}" ${all || has(t.name) ? "checked" : ""} ${all ? "disabled" : ""}><span>${esc(t.name.slice(p.length + 1) || t.name)}</span></label>`).join("") + "</details>";
+        <summary><label class="sw" onclick="event.stopPropagation()" title="${all ? "Revoke" : "Grant"} every tool of ${esc(p)}"><input type="checkbox" data-all="${esc(p)}" class="${n && !all ? "part" : ""}" ${n ? "checked" : ""}><i></i></label>
+          <span class="nm">${esc(p)}</span><span class="cnt muted small">${n}/${list.length}</span>
+          <span class="ctl"><select class="mode" data-gmode="${esc(p)}" ${n ? "" : "disabled"} title="How calls to this toolbox are approved">
+            <option value="allow" ${sel === "allow" ? "selected" : ""}>Allow all</option>
+            <option value="ask" ${sel === "ask" ? "selected" : ""}>Ask all</option>
+            <option value="per" ${sel === "per" ? "selected" : ""}>Per tool</option></select></span></summary>` + rows + "</details>";
     }).join("") || '<div class="muted small">No host tools available.</div>';
     const dirs = m.dirs.map((d, i) => norm(d.path) === norm(cwd) ? "" :
       `<div class="dir"><code title="${esc(d.path)}">${esc(d.path)}</code>
         <select data-mode="${i}"><option value="read" ${d.mode === "read" ? "selected" : ""}>read</option><option value="rw" ${d.mode === "rw" ? "selected" : ""}>read-write</option></select>
-        <button class="sm bad" type="button" data-rm="${i}">\u2715</button></div>`).join("");
+        <button class="sm bad" type="button" data-rm="${i}" title="Remove folder">\u2715</button></div>`).join("");
     box.innerHTML = `
-      <h3>Host tools</h3>
-      <div class="grp"><div class="gh"><span title="Always present in the agent's own MCP server">\uD83D\uDD12</span>
-        <input type="checkbox" data-builtin ${m.builtin !== false ? "checked" : ""} title="Give the agent the built-in chat and notify tools">
-        <span>Built-in: chat, notify</span></div>
+      <h3>Tools</h3>
+      <div class="grp bi"><div class="gh"><label class="sw" title="Give the agent its built-in chat, board and notify tools"><input type="checkbox" data-builtin ${m.builtin !== false ? "checked" : ""}><i></i></label>
+        <span>Agent built-ins</span><span class="cnt muted small" title="chat_*, board_*, notify_creator">chat, board, notify</span></div>
         <label class="t" title="Lets the agent call chat_join / chat_leave itself"><input type="checkbox" data-selfjoin ${m.self_join ? "checked" : ""} ${m.builtin === false ? "disabled" : ""}><span>Agent may join/leave channels itself</span></label></div>
       ${tools}
       <h3>Folders</h3>
       <div class="muted small">Working folder (read-write, always granted)</div>
-      <div class="dir"><code title="${esc(cwd)}">${esc(cwd || "(enter the working folder above)")}</code><span>\uD83D\uDD12</span></div>
+      <div class="dir"><code title="${esc(cwd)}">${esc(cwd || "(enter the working folder above)")}</code><span class="lock" title="Always granted">\uD83D\uDD12 read-write</span></div>
       <div class="muted small hint">Extra folders this agent may use</div>
       ${dirs}
-      <div class="row"><input type="text" data-newpath placeholder="Add folder path" class="grow" />
+      <div class="frow"><input type="text" data-newpath placeholder="Add folder path" />
         <select data-newmode><option value="read">read</option><option value="rw">read-write</option></select>
         <button class="sm" type="button" data-add>Add</button></div>
       <h3>Approval mode</h3>
@@ -777,23 +835,48 @@ function makeAccess(box, getModel, getCwd, onChange) {
     const d = e.target; if (!d.dataset || !d.dataset.grp) return;
     d.open ? openGroups.add(d.dataset.grp) : openGroups.delete(d.dataset.grp);
   }, true);
+  // a click on the mode select inside a <summary> must not fold the toolbox
+  box.addEventListener("click", (e) => { if (e.target.closest("summary .ctl")) e.preventDefault(); });
+  const toolsOf = (p) => (S.host_tools || []).filter(t => t.plugin === p);
+  function setMode(m, p, name, val) {   // one tool's mode; the toolbox default is p.*
+    const star = m.tool_modes[p + ".*"] || "allow";
+    if (val === star) delete m.tool_modes[name]; else m.tool_modes[name] = val;
+  }
+  function setToolbox(m, p, val) {      // every tool of a toolbox to one mode
+    Object.keys(m.tool_modes).forEach(k => { if (k.startsWith(p + ".")) delete m.tool_modes[k]; });
+    if (val === "ask") m.tool_modes[p + ".*"] = "ask";
+  }
   box.addEventListener("change", (e) => {
     const m = getModel(); if (!m) return; const t = e.target;
+    m.tool_modes = m.tool_modes || {};
     if (t.hasAttribute("data-builtin")) {
       m.builtin = t.checked; render(); onChange("builtin");
     } else if (t.hasAttribute("data-selfjoin")) {
       m.self_join = t.checked; onChange("self_join");
     } else if (t.dataset.all) {
-      const p = t.dataset.all, star = p + ".*";
+      const p = t.dataset.all, on = toolsOf(p).filter(x => granted(m, p, x.name)).length;
+      const grantAll = !(on === toolsOf(p).length && on > 0);
       m.tools = m.tools.filter(x => !x.startsWith(p + "."));
-      if (t.checked) m.tools.push(star);
+      if (grantAll) m.tools.push(p + ".*");
       render(); onChange("tools");
     } else if (t.dataset.tool) {
-      m.tools = m.tools.filter(x => x !== t.dataset.tool);
-      if (t.checked) m.tools.push(t.dataset.tool);
-      const cnt = t.closest("details").querySelector(".cnt"), boxes = [...t.closest("details").querySelectorAll("[data-tool]")];
-      const n = boxes.filter(x => x.checked).length; cnt.textContent = n === boxes.length ? "all" : `${n}/${boxes.length}`;
-      onChange("tools");
+      const name = t.dataset.tool, p = name.split(".")[0], list = toolsOf(p);
+      let names = list.filter(x => granted(m, p, x.name)).map(x => x.name);   // explicit grants of this toolbox
+      names = names.filter(x => x !== name);
+      if (t.checked) names.push(name);
+      m.tools = m.tools.filter(x => !x.startsWith(p + "."));
+      if (names.length === list.length && list.length) m.tools.push(p + ".*"); else names.forEach(x => m.tools.push(x));
+      render(); onChange("tools");
+    } else if (t.dataset.gmode) {
+      const p = t.dataset.gmode;
+      if (t.value === "per") perToolGroups.add(p); else { perToolGroups.delete(p); setToolbox(m, p, t.value); }
+      openGroups.add(p);
+      render(); if (t.value !== "per") onChange("tool_modes");
+    } else if (t.dataset.tmode) {
+      if (t.value === "custom") return;
+      const name = t.dataset.tmode, p = name.split(".")[0];
+      setMode(m, p, name, t.value);
+      render(); onChange("tool_modes");
     } else if (t.dataset.mode != null) {
       m.dirs[+t.dataset.mode].mode = t.value; onChange("dirs");
     } else if (t.hasAttribute("data-approval")) {
@@ -808,14 +891,19 @@ function makeAccess(box, getModel, getCwd, onChange) {
   }
   box.addEventListener("click", (e) => {
     const m = getModel(); if (!m) return;
-    const rm = e.target.closest("[data-rm]");
+    const rm = e.target.closest("[data-rm]"), rl = e.target.closest("[data-rules]");
     if (rm) { m.dirs.splice(+rm.dataset.rm, 1); render(); onChange("dirs"); }
+    else if (rl) { showRules(rl.dataset.rules); }
     else if (e.target.closest("[data-add]")) addDir();
   });
   box.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.hasAttribute("data-newpath")) { e.preventDefault(); addDir(); }
   });
   return { render };
+}
+function showRules(toolId) {   // filter the Rules list to one host tool and scroll to it
+  rulesFilter = toolId; renderRules();
+  const d = document.querySelector("details.rules"); if (d) { d.open = true; d.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
 }
 
 let accModel = null, accKey = "";
@@ -825,14 +913,14 @@ const liveAccess = makeAccess($("access"), () => accModel, () => (selAgent() || 
     await api(`api/agents/${enc(a.id)}/access`, { [field]: clone(accModel[field]) });
     MCPHost.toast(isRunning(a) ? "Access applied" : "Access saved");
   } catch (e) {}
-});
+}, () => (selAgent() || {}).custom_rules || {});
 function syncAccess(force) {
   const a = selAgent();
-  const key = a ? a.id + "|" + a.cwd + "|" + JSON.stringify(a.access) + "|" + JSON.stringify((S.host_tools || []).map(t => t.name)) : "";
+  const key = a ? a.id + "|" + a.cwd + "|" + JSON.stringify(a.access) + "|" + JSON.stringify(a.custom_rules || {}) + "|" + JSON.stringify((S.host_tools || []).map(t => t.name)) : "";
   if (!force && key === accKey) return;
   accKey = key;
   accModel = a && a.access ? clone(a.access) : null;
-  if (accModel) { accModel.tools = accModel.tools || []; accModel.dirs = accModel.dirs || []; accModel.approval_mode = accModel.approval_mode || "ask"; if (accModel.builtin == null) accModel.builtin = true; accModel.self_join = !!accModel.self_join; }
+  if (accModel) { accModel.tools = accModel.tools || []; accModel.tool_modes = accModel.tool_modes || {}; accModel.dirs = accModel.dirs || []; accModel.approval_mode = accModel.approval_mode || "ask"; if (accModel.builtin == null) accModel.builtin = true; accModel.self_join = !!accModel.self_join; }
   const who = $("acc-who");
   who.style.display = a ? "" : "none"; who.textContent = a ? a.name : "";
   liveAccess.render();
@@ -873,15 +961,24 @@ $("agent-chans").addEventListener("click", async (e) => {
 });
 
 /* ---------- rules ---------- */
+function globRe(g) { return new RegExp("^" + g.split("*").map(x => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$"); }
+function ruleCovers(r, toolId) {   // does a rule's tool glob cover this host tool under any backend's naming
+  const t = (S.host_tools || []).find(x => x.name === toolId); if (!t || !t.mcp_name) return false;
+  const re = globRe(r.tool);
+  return ["mcp__host__", "mcp_host_"].some(pre => re.test(pre + t.mcp_name));
+}
 function renderRules() {
   const names = {}; S.agents.forEach(a => { names[a.id] = a.name; });
-  $("rules").innerHTML = S.rules.length ? `<table class="rules"><tr><th>Tool</th><th>Pattern</th><th></th><th>Scope</th><th></th></tr>` +
-    S.rules.map(r => `<tr><td>${esc(r.tool)}</td><td>${esc(r.pattern)}</td><td class="d-${esc(r.decision)}">${esc(r.decision)}</td>
+  const rules = rulesFilter ? S.rules.filter(r => ruleCovers(r, rulesFilter) && (!r.agent_id || r.agent_id === sel)) : S.rules;
+  const flt = rulesFilter ? `<div class="rfilter small"><span class="chip">${esc(rulesFilter)}</span><a data-clrf class="muted" style="cursor:pointer">show all \u2715</a></div>` : "";
+  $("rules").innerHTML = flt + (rules.length ? `<table class="rules"><tr><th>Tool</th><th>Pattern</th><th></th><th>Scope</th><th></th></tr>` +
+    rules.map(r => `<tr><td>${esc(r.tool)}</td><td>${esc(r.pattern)}</td><td class="d-${esc(r.decision)}">${esc(r.decision)}</td>
       <td>${r.agent_id ? esc(names[r.agent_id] || r.agent_id) : "always"}</td>
       <td><button class="sm ghost" data-del="${esc(r.id)}" title="Delete rule">\u2715</button></td></tr>`).join("") + "</table>"
-    : '<div class="muted small">No rules yet.</div>';
+    : '<div class="muted small">No rules yet.</div>');
 }
 $("rules").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-clrf]")) { rulesFilter = ""; renderRules(); return; }
   const b = e.target.closest("[data-del]"); if (b) await api("api/rules/delete", { id: b.dataset.del });
 });
 $("r-add").addEventListener("click", async () => {
@@ -1430,7 +1527,7 @@ function newConfig() {   // options the user changed from the agent's default
   $("n-opts").querySelectorAll("select[data-opt]").forEach(s => { if (s.value !== s.dataset.cur) c[s.dataset.opt] = s.value; });
   return c;
 }
-let newModel = { tools: [], dirs: [], approval_mode: "ask", builtin: true, self_join: false };
+let newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false };
 async function loadNewOptions(refresh) {
   const b = $("n-backend").value, box = $("n-opts");
   if (!b) { box.innerHTML = ""; return; }
@@ -1467,7 +1564,7 @@ function openNew() {
   const sb = $("n-backend");
   sb.innerHTML = (S.backends || []).map(b => `<option value="${esc(b.id)}" ${b.available ? "" : "disabled"} title="${esc(b.detail)}">${esc(b.name || backendName(b.id))}${b.available ? "" : " (unavailable)"}</option>`).join("");
   const first = (S.backends || []).find(b => b.available); if (first) sb.value = first.id;
-  newModel = { tools: [], dirs: [], approval_mode: "ask", builtin: true, self_join: false };
+  newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false };
   $("n-err").textContent = "";
   newAccess.render();
   $("n-chans").innerHTML = S.channels.length ? "<h3>Channels (notify on mentions)</h3>" + S.channels.map(c =>
@@ -1484,7 +1581,7 @@ $("newform").addEventListener("submit", async (e) => {
   const body = {
     backend: $("n-backend").value, name: $("n-name").value.trim(), cwd: $("n-cwd").value.trim(),
     model: $("n-model") ? $("n-model").value.trim() : "", config: newConfig(), prompt: $("n-prompt").value.trim(),
-    tools: newModel.tools, dirs: newModel.dirs.filter(d => norm(d.path) !== norm($("n-cwd").value)), approval_mode: newModel.approval_mode,
+    tools: newModel.tools, tool_modes: newModel.tool_modes, dirs: newModel.dirs.filter(d => norm(d.path) !== norm($("n-cwd").value)), approval_mode: newModel.approval_mode,
     access: { builtin: newModel.builtin !== false, self_join: !!newModel.self_join },
     channels: [...$("n-chans").querySelectorAll("[data-nch]:checked")].map(x => ({ name: x.dataset.nch, notify: "mentions" })),
   };

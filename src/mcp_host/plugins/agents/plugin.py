@@ -124,6 +124,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             channels: list[Any] = [],
             builtin: bool = True,
             self_join: bool = False,
+            tool_modes: dict[str, str] = {},
         ) -> dict[str, Any]:
             """Create and start an agent, optionally with a first prompt.
 
@@ -140,9 +141,11 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             channels: Channels to join, as names or [{"name": ..., "notify": "mentions"|"all"|"none"}].
             builtin: Give the agent its built-in chat and notify_creator tools (default on).
             self_join: Let the agent join and leave channels itself (default off).
+            tool_modes: Per host tool, "allow" (default) or "ask" (ask the creator first): {"plugin.capability": "ask", "plugin.*": "allow"}; the most specific entry wins.
             """
             agent = manager.create(backend, name, cwd, model, tools, dirs, approval_mode, prompt, config=config or None,
-                                   channels=channels or None, builtin=builtin, self_join=self_join)
+                                   channels=channels or None, builtin=builtin, self_join=self_join,
+                                   tool_modes=tool_modes or None)
             manager.wait_settled(agent.id, 10.0)
             return self._view(agent.id, 5)
 
@@ -204,6 +207,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             approval_mode: str | None = None,
             builtin: bool | None = None,
             self_join: bool | None = None,
+            tool_modes: dict[str, str] | None = None,
         ) -> dict[str, Any]:
             """Replace what an agent may use. Omitted parts stay as they are; takes effect immediately.
 
@@ -213,8 +217,10 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             approval_mode: ask, allow_reads, allow_all or deny_all.
             builtin: Whether the agent has its built-in chat and notify_creator tools.
             self_join: Whether the agent may join and leave channels by itself.
+            tool_modes: Per host tool "allow" or "ask" ({"plugin.capability": "ask", "plugin.*": "allow"}); replaces the current map.
             """
-            return manager.summary(manager.set_access(agent_id, tools, dirs, approval_mode, builtin, self_join).id)
+            return manager.summary(manager.set_access(agent_id, tools, dirs, approval_mode, builtin, self_join,
+                                                      tool_modes).id)
 
         def set_agent_option(agent_id: str, config_id: str, value: str) -> dict[str, Any]:
             """Change a session option (model, thinking level) of an agent; live when it runs, else saved for the next start.

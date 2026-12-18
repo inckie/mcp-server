@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import fnmatch
 import json
 import os
 import queue
@@ -20,6 +21,7 @@ from mcp_host.plugins.agents.backends import MCP_SERVER_NAME, TOKEN_ENV, Backend
 from mcp_host.plugins.agents.builtin_tools import BUILTIN_NAMES
 from mcp_host.plugins.agents.channels import ChannelService
 from mcp_host.plugins.agents.notifications import NotificationStore
+from mcp_host.plugins.agents.mcp_endpoint import mcp_tool_name
 from mcp_host.plugins.agents.policy import AccessPolicy, check_paths, extract_paths, guess_kind
 
 MAX_TRANSCRIPT = 500
@@ -322,7 +324,8 @@ class AgentManager:
             if since is not None:
                 return q, [e for e in self._events if e["seq"] > since]
             snapshot: list[dict[str, Any]] = [{"type": "agent", "agent": a.summary()} for a in self._agents.values()]
-        snapshot += [{"type": "approval", "approval": p} for p in self.broker.list_pending()]
+        snapshot += [{"type": "approval", "approval": {**p, "toolbox": self.toolbox_of(p["tool_name"])}}
+                     for p in self.broker.list_pending()]
         return q, snapshot
 
     def unsubscribe(self, q: queue.Queue) -> None:
@@ -516,6 +519,7 @@ class AgentManager:
         access: Any = None,
         builtin: Any = None,
         self_join: Any = None,
+        tool_modes: Any = None,
     ) -> Agent:
         if backend not in self.backends:
             raise ValueError(f"Unknown backend '{backend}'. Available: {sorted(self.backends)}")
@@ -532,6 +536,7 @@ class AgentManager:
             approval_mode=approval_mode if approval_mode not in (None, "", "ask") else (extra.get("approval_mode") or "ask"),
             builtin=builtin if builtin is not None else extra.get("builtin"),
             self_join=self_join if self_join is not None else extra.get("self_join"),
+            tool_modes=tool_modes if tool_modes is not None else extra.get("tool_modes"),
         )
         specs = self.channels.parse_channel_specs(channels)
         if start:
@@ -857,20 +862,114 @@ class AgentManager:
     # ---- access ---------------------------------------------------------------------------
     def set_access(
         self, agent_id: str, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
-        builtin: Any = None, self_join: Any = None,
+        builtin: Any = None, self_join: Any = None, tool_modes: Any = None,
     ) -> Agent:
         agent = self.get(agent_id)
         with self._lock:
             before = (list(agent.access.tools), agent.access.builtin, agent.access.self_join)
-            agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode, builtin=builtin, self_join=self_join)
+            modes_before = dict(agent.access.tool_modes)
+            agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode, builtin=builtin,
+                                self_join=self_join, tool_modes=tool_modes)
             changed = before != (agent.access.tools, agent.access.builtin, agent.access.self_join)
+            modes_changed = modes_before != agent.access.tool_modes
             self._touch(agent)
         self._save()
+        if modes_changed:
+            self.release_pending(agent)  # calls that were waiting for a human may now be allowed
         if changed:
             self._sync_skills(agent)  # picked up by the agent's next session
         if changed and self.on_tools_changed:
             self.on_tools_changed(agent_id)
         return agent
+
+    def release_pending(self, agent: Agent) -> int:
+        """Answer this agent's waiting approvals that its (changed) access policy or the rules now decide."""
+        def resolver(req: Any) -> tuple[str, str] | None:
+            if req.task_id != agent.id:
+                return None
+            return self._precheck(agent, req.tool_name, req.tool_input, req.kind)
+        return self.broker.release_covered(resolver=resolver)
+
+    # ---- toolbox scopes (approval card, tools dialog) --------------------------------------------
+    def toolbox_of(self, tool_name: str) -> dict[str, str] | None:
+        """The toolbox a tool name belongs to: {kind: "host"|"mcp", id, label, glob?}; None for harness tools."""
+        remainder = self._host_tool_name(tool_name)
+        if remainder is not None:
+            if remainder in BUILTIN_NAMES or self.toolbox is None:
+                return None
+            entry = self.toolbox.resolve(remainder)
+            if entry is None:
+                return None
+            return {"kind": "host", "id": entry["plugin"], "label": entry["plugin"]}
+        parts = tool_name.split("__")
+        if len(parts) >= 3 and parts[0] == "mcp" and parts[1] and parts[1] != MCP_SERVER_NAME:
+            return {"kind": "mcp", "id": parts[1], "label": parts[1], "glob": f"mcp__{parts[1]}__*"}
+        return None
+
+    def host_toolbox_globs(self, plugin: str) -> list[str]:
+        """Rule globs covering a plugin's host tools under every backend's naming (Claude and agy)."""
+        stem = mcp_tool_name(plugin, "")  # "<plugin>_"
+        return [f"{prefix}{stem}*" for prefix in _HOST_TOOL_PREFIXES]
+
+    def allow_toolbox(self, agent_id: str, plugin: str) -> Agent:
+        """Allow every granted tool of a plugin without asking: its specific 'ask' entries are dropped."""
+        agent = self.get(agent_id)
+        with self._lock:
+            modes = {k: v for k, v in agent.access.tool_modes.items() if not k.startswith(f"{plugin}.")}
+            modes[f"{plugin}.*"] = "allow"
+            agent.access.tool_modes = modes
+            self._touch(agent)
+        self._save()
+        self.release_pending(agent)
+        return agent
+
+    def decide(
+        self, request_id: str, decision: str, remember: str = "none", pattern: str | None = None, note: str = "",
+        scope: str | None = None, share: str = "agent",
+    ) -> dict[str, Any]:
+        """Answer an approval. Like ApprovalBroker.decide, and "toolbox" is resolved here for host tools."""
+        if scope != "toolbox" or decision != ALLOW:
+            glob = None
+            if scope == "toolbox":
+                pending = next((p for p in self.broker.list_pending() if p["id"] == request_id), None)
+                info = self.toolbox_of(pending["tool_name"]) if pending else None
+                glob = (info or {}).get("glob") or (pending or {}).get("tool_name")
+            return self.broker.decide(request_id, decision, remember, pattern, note=note, scope=scope, share=share,
+                                      tool_glob=glob)
+        pending = next((p for p in self.broker.list_pending() if p["id"] == request_id), None)
+        if pending is None:
+            raise KeyError(f"No pending request {request_id}")
+        info = self.toolbox_of(pending["tool_name"])
+        if info is None:
+            raise ValueError("This tool does not belong to a toolbox")
+        if info["kind"] == "mcp":
+            return self.broker.decide(request_id, decision, note=note, scope="toolbox", share=share, tool_glob=info["glob"])
+        if share == "all":
+            for glob in self.host_toolbox_globs(info["id"]):
+                self.broker.add_rule(glob, "*", ALLOW)
+            result = self.broker.decide(request_id, decision, note=note, scope="call")
+            self.broker.release_covered()
+            return result
+        result = self.broker.decide(request_id, decision, note=note, scope="call")
+        self.allow_toolbox(pending["agent_id"], info["id"])
+        return result
+
+    def custom_rules(self, agent_id: str, catalog: list[dict[str, str]] | None = None) -> dict[str, list[str]]:
+        """{"plugin.capability": ["allow git *", "deny *"]}: finer broker rules (a pattern other than "*", or any
+        deny rule) that apply to this agent's host tools, whatever backend naming they were saved under."""
+        if self.toolbox is None:
+            return {}
+        rules = [r for r in self.broker.list_rules()
+                 if r["task_id"] in ("", agent_id) and (r["pattern"] != "*" or r["decision"] == DENY)]
+        if not rules:
+            return {}
+        out: dict[str, list[str]] = {}
+        for entry in catalog if catalog is not None else self.toolbox.catalog():
+            names = [f"{prefix}{entry['mcp_name']}" for prefix in _HOST_TOOL_PREFIXES]
+            for r in rules:
+                if any(fnmatch.fnmatchcase(n, r["tool"]) for n in names):
+                    out.setdefault(entry["name"], []).append(f"{r['decision']} {r['pattern']}")
+        return out
 
     def _sync_skills(self, agent: Agent) -> None:
         """Hand the agent's backend the skills that match its current access (see Backend.write_skills)."""
@@ -916,6 +1015,8 @@ class AgentManager:
                 decision = (DENY, "Host tool is not granted to this agent")
             elif agent.access.approval_mode == "deny_all":
                 decision = (DENY, "Approval mode is deny_all")
+            elif agent.access.tool_mode(entry["name"]) == "ask":
+                return None  # granted, but the creator wants to be asked: the broker (rules, mode, human) decides
             else:
                 decision = (ALLOW, f"Granted host tool {entry['name']}")
         else:
@@ -1050,7 +1151,7 @@ class AgentManager:
             self.bump()
             return
         if kind == "approval":
-            approval = event["approval"]
+            approval = event["approval"] = {**event["approval"], "toolbox": self.toolbox_of(event["approval"]["tool_name"])}
             with self._lock:
                 agent, run = self._agents.get(approval["agent_id"]), self._runs.get(approval["agent_id"])
                 if agent is not None and run is not None:

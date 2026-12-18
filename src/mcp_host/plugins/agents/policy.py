@@ -42,6 +42,8 @@ class AccessPolicy:
     approval_mode: str = "ask"
     builtin: bool = True  # the per-agent built-in tools (chat_*, notify_creator)
     self_join: bool = False  # may the agent join and leave channels by itself
+    # "plugin.capability" or "plugin.*" -> "allow" | "ask". Most specific wins; unlisted = allow (just granted).
+    tool_modes: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +52,7 @@ class AccessPolicy:
             "approval_mode": self.approval_mode,
             "builtin": self.builtin,
             "self_join": self.self_join,
+            "tool_modes": dict(self.tool_modes),
         }
 
     @classmethod
@@ -57,16 +60,20 @@ class AccessPolicy:
         data = data or {}
         policy = cls()
         policy.update(tools=data.get("tools"), dirs=data.get("dirs"), approval_mode=data.get("approval_mode"),
-                      builtin=data.get("builtin"), self_join=data.get("self_join"))
+                      builtin=data.get("builtin"), self_join=data.get("self_join"),
+                      tool_modes=data.get("tool_modes"))
         return policy
 
     def update(self, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
-               builtin: Any = None, self_join: Any = None) -> None:
+               builtin: Any = None, self_join: Any = None, tool_modes: Any = None) -> None:
         """Replace any of the parts (None = leave alone). Validates before changing anything."""
         new_tools = None if tools is None else normalize_tools(tools)
         new_dirs = None if dirs is None else normalize_dirs(dirs)
+        new_modes = None if tool_modes is None else normalize_tool_modes(tool_modes)
         if approval_mode is not None and approval_mode not in MODES:
             raise ValueError(f"approval_mode must be one of {MODES}")
+        if new_modes is not None:
+            self.tool_modes = new_modes
         if new_tools is not None:
             self.tools = new_tools
         if new_dirs is not None:
@@ -81,6 +88,33 @@ class AccessPolicy:
     def tool_granted(self, name: str) -> bool:
         """name is "plugin.capability"."""
         return any(fnmatch.fnmatchcase(name, pattern) for pattern in self.tools)
+
+    def tool_mode(self, name: str) -> str:
+        """"allow" or "ask" for a granted host tool; name is "plugin.capability". Most specific entry wins."""
+        modes = self.tool_modes
+        if name in modes:
+            return modes[name]
+        plugin = name.split(".", 1)[0]
+        if f"{plugin}.*" in modes:
+            return modes[f"{plugin}.*"]
+        return modes.get("*", "allow")
+
+
+TOOL_MODES = ("allow", "ask")
+
+
+def normalize_tool_modes(modes: Any) -> dict[str, str]:
+    if not isinstance(modes, dict):
+        raise ValueError('tool_modes must be an object of {"plugin.capability": "allow"|"ask"}')
+    out: dict[str, str] = {}
+    for key, value in modes.items():
+        key = str(key).strip()
+        if not key:
+            continue
+        if value not in TOOL_MODES:
+            raise ValueError(f"tool mode must be one of {TOOL_MODES}")
+        out[key] = value
+    return out
 
 
 def normalize_tools(tools: Any) -> list[str]:
