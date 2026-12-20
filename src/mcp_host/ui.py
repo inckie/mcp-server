@@ -5,6 +5,7 @@ import threading
 import webbrowser
 from pathlib import Path
 from mcp_host.host import MCPHost
+from mcp_host import tray as tray_module
 from mcp_host.tray import TrayIcon, make_icon_image
 
 
@@ -62,8 +63,21 @@ class MCPHostUI:
             "MCP Host",
             make_icon_image("M", (40, 110, 200)),
             on_quit=self.quit,
+            extra_items=self._tray_menu_items,
         )
+        self._tray_web_ready = False
         self.refresh_data()
+
+    def _tray_menu_items(self) -> list:
+        # Runs on the tray thread; webbrowser.open does not touch Tk.
+        pystray = tray_module.pystray
+        return [
+            pystray.MenuItem(
+                "Open Web Dashboard",
+                lambda: self.open_web_dashboard(),
+                enabled=lambda item: bool(self.host.web_base_url),
+            ),
+        ]
 
     def setup_ui(self) -> None:
         # Use standard theme style
@@ -360,7 +374,13 @@ class MCPHostUI:
             webbrowser.open(url)
 
     def refresh_data(self) -> None:
-        self.web_button.config(state=tk.NORMAL if self.host.web_base_url else tk.DISABLED)
+        web_ready = bool(self.host.web_base_url)
+        self.web_button.config(state=tk.NORMAL if web_ready else tk.DISABLED)
+        if web_ready != self._tray_web_ready:
+            # Windows builds the tray menu once; rebuild it so the
+            # dashboard item's enabled state follows the server.
+            self._tray_web_ready = web_ready
+            self.tray.update_menu()
         # Remember selections
         p_sel = self.plugin_listbox.curselection()
         t_sel = self.tool_listbox.curselection()
