@@ -57,6 +57,7 @@ class Agent:
     pending_count: int = 0
     seq: int = 0  # last transcript item id handed out
     attention: str = ""  # set by notify_creator(question|blocker); shown as the status line until the next turn
+    parent: str = ""  # id of the agent that started this one with agent_spawn
 
     @property
     def model(self) -> str:
@@ -69,7 +70,7 @@ class Agent:
             "status": self.status, "task": self.task, "status_line": self.status_line, "title": self.title,
             "session_id": self.session_id, "created_at": self.created_at, "updated_at": self.updated_at,
             "error": self.error, "access": self.access.to_dict(), "queue": list(self.queue),
-            "usage": self.usage, "pending_count": self.pending_count,
+            "usage": self.usage, "pending_count": self.pending_count, "parent": self.parent,
         }
 
     def to_dict(self, transcript_limit: int | None = None) -> dict[str, Any]:
@@ -82,7 +83,7 @@ class Agent:
         return {
             "id": self.id, "name": self.name, "backend": self.backend, "cwd": self.cwd, "model": self.model, "config": dict(self.config),
             "title": self.title, "created_at": self.created_at, "access": self.access.to_dict(),
-            "session_id": self.session_id,
+            "session_id": self.session_id, "parent": self.parent,
         }
 
 
@@ -174,7 +175,7 @@ class AgentManager:
                     id=raw["id"], name=raw["name"], backend=raw["backend"], cwd=raw["cwd"],
                     config=config, title=raw.get("title", ""),
                     created_at=raw.get("created_at", time.time()), access=AccessPolicy.from_dict(raw.get("access")),
-                    session_id=str(raw.get("session_id") or ""),
+                    session_id=str(raw.get("session_id") or ""), parent=str(raw.get("parent") or ""),
                 )
             except (KeyError, ValueError):
                 continue
@@ -592,6 +593,8 @@ class AgentManager:
         builtin: Any = None,
         self_join: Any = None,
         tool_modes: Any = None,
+        spawn: Any = None,
+        parent: str = "",
     ) -> Agent:
         if backend not in self.backends:
             raise ValueError(f"Unknown backend '{backend}'. Available: {sorted(self.backends)}")
@@ -609,6 +612,7 @@ class AgentManager:
             builtin=builtin if builtin is not None else extra.get("builtin"),
             self_join=self_join if self_join is not None else extra.get("self_join"),
             tool_modes=tool_modes if tool_modes is not None else extra.get("tool_modes"),
+            spawn=spawn if spawn is not None else extra.get("spawn"),
         )
         specs = self.channels.parse_channel_specs(channels)
         if start:
@@ -616,7 +620,8 @@ class AgentManager:
         agent_id = uuid.uuid4().hex[:8]
         agent_name = (name or "").strip() or f"{backend}-{agent_id[:4]}"
         self.channels.check_name(agent_name)
-        agent = Agent(id=agent_id, name=agent_name, backend=backend, cwd=workdir, config=chosen, access=policy)
+        agent = Agent(id=agent_id, name=agent_name, backend=backend, cwd=workdir, config=chosen, access=policy,
+                      parent=parent)
         if prompt.strip():
             agent.queue.append(prompt)
         with self._lock:
@@ -956,15 +961,15 @@ class AgentManager:
     # ---- access ---------------------------------------------------------------------------
     def set_access(
         self, agent_id: str, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
-        builtin: Any = None, self_join: Any = None, tool_modes: Any = None,
+        builtin: Any = None, self_join: Any = None, tool_modes: Any = None, spawn: Any = None,
     ) -> Agent:
         agent = self.get(agent_id)
         with self._lock:
-            before = (list(agent.access.tools), agent.access.builtin, agent.access.self_join)
+            before = (list(agent.access.tools), agent.access.builtin, agent.access.self_join, agent.access.spawn)
             modes_before = dict(agent.access.tool_modes)
             agent.access.update(tools=tools, dirs=dirs, approval_mode=approval_mode, builtin=builtin,
-                                self_join=self_join, tool_modes=tool_modes)
-            changed = before != (agent.access.tools, agent.access.builtin, agent.access.self_join)
+                                self_join=self_join, tool_modes=tool_modes, spawn=spawn)
+            changed = before != (agent.access.tools, agent.access.builtin, agent.access.self_join, agent.access.spawn)
             modes_changed = modes_before != agent.access.tool_modes
             self._touch(agent)
         self._save()

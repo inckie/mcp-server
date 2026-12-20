@@ -671,7 +671,7 @@ def test_configs_persist_and_reload_stopped(env) -> None:
     (again,) = reloaded.manager.summaries()
     assert again["id"] == agent.id and again["status"] == "stopped" and again["name"] == "bot"
     assert again["access"] == {"tools": ["demo.echo"], "dirs": [{"path": str(env.other), "mode": "rw"}], "approval_mode": "allow_reads",
-                              "builtin": True, "self_join": False, "tool_modes": {}}
+                              "builtin": True, "self_join": False, "tool_modes": {}, "spawn": False}
     reloaded.close()
 
 

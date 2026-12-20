@@ -42,6 +42,7 @@ class AccessPolicy:
     approval_mode: str = "ask"
     builtin: bool = True  # the per-agent built-in tools (chat_*, notify_creator)
     self_join: bool = False  # may the agent join and leave channels by itself
+    spawn: bool = False  # may the agent start new agents (agent_spawn); children get at most its host tools
     # "plugin.capability" or "plugin.*" -> "allow" | "ask". Most specific wins; unlisted = allow (just granted).
     tool_modes: dict[str, str] = field(default_factory=dict)
 
@@ -52,6 +53,7 @@ class AccessPolicy:
             "approval_mode": self.approval_mode,
             "builtin": self.builtin,
             "self_join": self.self_join,
+            "spawn": self.spawn,
             "tool_modes": dict(self.tool_modes),
         }
 
@@ -60,12 +62,12 @@ class AccessPolicy:
         data = data or {}
         policy = cls()
         policy.update(tools=data.get("tools"), dirs=data.get("dirs"), approval_mode=data.get("approval_mode"),
-                      builtin=data.get("builtin"), self_join=data.get("self_join"),
+                      builtin=data.get("builtin"), self_join=data.get("self_join"), spawn=data.get("spawn"),
                       tool_modes=data.get("tool_modes"))
         return policy
 
     def update(self, tools: Any = None, dirs: Any = None, approval_mode: Any = None,
-               builtin: Any = None, self_join: Any = None, tool_modes: Any = None) -> None:
+               builtin: Any = None, self_join: Any = None, tool_modes: Any = None, spawn: Any = None) -> None:
         """Replace any of the parts (None = leave alone). Validates before changing anything."""
         new_tools = None if tools is None else normalize_tools(tools)
         new_dirs = None if dirs is None else normalize_dirs(dirs)
@@ -84,6 +86,8 @@ class AccessPolicy:
             self.builtin = bool(builtin)
         if self_join is not None:
             self.self_join = bool(self_join)
+        if spawn is not None:
+            self.spawn = bool(spawn)
 
     def tool_granted(self, name: str) -> bool:
         """name is "plugin.capability"."""

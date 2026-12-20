@@ -44,7 +44,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
 
 **Approvals.** An agent whose status is `waiting_approval` is blocked on a human. You cannot approve for it. Call `get_ui_url` and tell the user to open it; keep doing other work or wait for the `approval` event to clear.
 
-**Access.** `set_agent_access(agent_id, tools=["datetime.*"], dirs=[{"path": ..., "mode": "read"|"rw"}], approval_mode=...)` replaces the granted host tools and folders, effective immediately. Grant the least that works. `builtin` toggles the agent's chat/notify tools; `self_join` lets it join channels itself.
+**Access.** `set_agent_access(agent_id, tools=["datetime.*"], dirs=[{"path": ..., "mode": "read"|"rw"}], approval_mode=...)` replaces the granted host tools and folders, effective immediately. Grant the least that works. `builtin` toggles the agent's chat/notify tools; `self_join` lets it join channels itself; `spawn` lets it start agents itself (`agent_spawn`: children ask before every tool call and get at most its host tools).
 
 **Teams.** `chat_create_channel`, then `add_agent_to_channel(agent_id, channel, notify="mentions")`. Agents see channel messages as `[#channel] sender: text` and answer with their own `chat_post`. Post as yourself with `chat_post(channel, sender, text)` and `@name` the agent to wake it; `chat_wait` / `chat_read` follow the conversation.
 
@@ -129,6 +129,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             builtin: bool = True,
             self_join: bool = False,
             tool_modes: dict[str, str] = {},
+            spawn: bool = False,
         ) -> dict[str, Any]:
             """Create and start an agent, optionally with a first prompt.
 
@@ -146,10 +147,11 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             builtin: Give the agent its built-in chat and notify_creator tools (default on).
             self_join: Let the agent join and leave channels itself (default off).
             tool_modes: Per host tool, "allow" (default) or "ask" (ask the creator first): {"plugin.capability": "ask", "plugin.*": "allow"}; the most specific entry wins.
+            spawn: Let the agent start new agents with its agent_spawn tool (default off). Children ask before every tool call and get at most this agent's host tools.
             """
             agent = manager.create(backend, name, cwd, model, tools, dirs, approval_mode, prompt, config=config or None,
                                    channels=channels or None, builtin=builtin, self_join=self_join,
-                                   tool_modes=tool_modes or None)
+                                   tool_modes=tool_modes or None, spawn=spawn)
             manager.wait_settled(agent.id, 10.0)
             return self._view(agent.id, 5)
 
@@ -212,6 +214,7 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             builtin: bool | None = None,
             self_join: bool | None = None,
             tool_modes: dict[str, str] | None = None,
+            spawn: bool | None = None,
         ) -> dict[str, Any]:
             """Replace what an agent may use. Omitted parts stay as they are; takes effect immediately.
 
@@ -222,9 +225,10 @@ You orchestrate agents; a human approves their tool calls in the web UI, never t
             builtin: Whether the agent has its built-in chat and notify_creator tools.
             self_join: Whether the agent may join and leave channels by itself.
             tool_modes: Per host tool "allow" or "ask" ({"plugin.capability": "ask", "plugin.*": "allow"}); replaces the current map.
+            spawn: Whether the agent may start new agents with agent_spawn.
             """
             return manager.summary(manager.set_access(agent_id, tools, dirs, approval_mode, builtin, self_join,
-                                                      tool_modes).id)
+                                                      tool_modes, spawn).id)
 
         def set_agent_option(agent_id: str, config_id: str, value: str) -> dict[str, Any]:
             """Change a session option (model, thinking level) of an agent; live when it runs, else saved for the next start.

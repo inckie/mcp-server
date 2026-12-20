@@ -821,7 +821,8 @@ function makeAccess(box, getModel, getCwd, onChange, getCustom) {
       <h3>Tools</h3>
       <div class="grp bi"><div class="gh"><label class="sw" title="Give the agent its built-in chat, board and notify tools"><input type="checkbox" data-builtin ${m.builtin !== false ? "checked" : ""}><i></i></label>
         <span>Agent built-ins</span><span class="cnt muted small" title="chat_*, board_*, notify_creator">chat, board, notify</span></div>
-        <label class="t" title="Lets the agent call chat_join / chat_leave itself"><input type="checkbox" data-selfjoin ${m.self_join ? "checked" : ""} ${m.builtin === false ? "disabled" : ""}><span>Agent may join/leave channels itself</span></label></div>
+        <label class="t" title="Lets the agent call chat_join / chat_leave itself"><input type="checkbox" data-selfjoin ${m.self_join ? "checked" : ""} ${m.builtin === false ? "disabled" : ""}><span>Agent may join/leave channels itself</span></label>
+        <label class="t" title="Gives the agent agent_spawn: new agents ask before every tool call and get at most its host tools"><input type="checkbox" data-spawn ${m.spawn ? "checked" : ""} ${m.builtin === false ? "disabled" : ""}><span>Agent may start new agents</span></label></div>
       ${tools}
       <h3>Folders</h3>
       <div class="muted small">Working folder (read-write, always granted)</div>
@@ -856,6 +857,8 @@ function makeAccess(box, getModel, getCwd, onChange, getCustom) {
       m.builtin = t.checked; render(); onChange("builtin");
     } else if (t.hasAttribute("data-selfjoin")) {
       m.self_join = t.checked; onChange("self_join");
+    } else if (t.hasAttribute("data-spawn")) {
+      m.spawn = t.checked; onChange("spawn");
     } else if (t.dataset.all) {
       const p = t.dataset.all, on = toolsOf(p).filter(x => granted(m, p, x.name)).length;
       const grantAll = !(on === toolsOf(p).length && on > 0);
@@ -923,7 +926,7 @@ function syncAccess(force) {
   if (!force && key === accKey) return;
   accKey = key;
   accModel = a && a.access ? clone(a.access) : null;
-  if (accModel) { accModel.tools = accModel.tools || []; accModel.tool_modes = accModel.tool_modes || {}; accModel.dirs = accModel.dirs || []; accModel.approval_mode = accModel.approval_mode || "ask"; if (accModel.builtin == null) accModel.builtin = true; accModel.self_join = !!accModel.self_join; }
+  if (accModel) { accModel.tools = accModel.tools || []; accModel.tool_modes = accModel.tool_modes || {}; accModel.dirs = accModel.dirs || []; accModel.approval_mode = accModel.approval_mode || "ask"; if (accModel.builtin == null) accModel.builtin = true; accModel.self_join = !!accModel.self_join; accModel.spawn = !!accModel.spawn; }
   const who = $("acc-who");
   who.style.display = a ? "" : "none"; who.textContent = a ? a.name : "";
   liveAccess.render();
@@ -1530,7 +1533,7 @@ function newConfig() {   // options the user changed from the agent's default
   $("n-opts").querySelectorAll("select[data-opt]").forEach(s => { if (s.value !== s.dataset.cur) c[s.dataset.opt] = s.value; });
   return c;
 }
-let newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false };
+let newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false, spawn: false };
 async function loadNewOptions(refresh) {
   const b = $("n-backend").value, box = $("n-opts");
   if (!b) { box.innerHTML = ""; return; }
@@ -1567,7 +1570,7 @@ function openNew() {
   const sb = $("n-backend");
   sb.innerHTML = (S.backends || []).map(b => `<option value="${esc(b.id)}" ${b.available ? "" : "disabled"} title="${esc(b.detail)}">${esc(b.name || backendName(b.id))}${b.available ? "" : " (unavailable)"}</option>`).join("");
   const first = (S.backends || []).find(b => b.available); if (first) sb.value = first.id;
-  newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false };
+  newModel = { tools: [], tool_modes: {}, dirs: [], approval_mode: "ask", builtin: true, self_join: false, spawn: false };
   $("n-err").textContent = "";
   newAccess.render();
   $("n-chans").innerHTML = S.channels.length ? "<h3>Channels (notify on mentions)</h3>" + S.channels.map(c =>
@@ -1585,7 +1588,7 @@ $("newform").addEventListener("submit", async (e) => {
     backend: $("n-backend").value, name: $("n-name").value.trim(), cwd: $("n-cwd").value.trim(),
     model: $("n-model") ? $("n-model").value.trim() : "", config: newConfig(), prompt: $("n-prompt").value.trim(),
     tools: newModel.tools, tool_modes: newModel.tool_modes, dirs: newModel.dirs.filter(d => norm(d.path) !== norm($("n-cwd").value)), approval_mode: newModel.approval_mode,
-    access: { builtin: newModel.builtin !== false, self_join: !!newModel.self_join },
+    access: { builtin: newModel.builtin !== false, self_join: !!newModel.self_join, spawn: !!newModel.spawn },
     channels: [...$("n-chans").querySelectorAll("[data-nch]:checked")].map(x => ({ name: x.dataset.nch, notify: "mentions" })),
   };
   if (!body.backend) { $("n-err").textContent = "No backend available."; return; }

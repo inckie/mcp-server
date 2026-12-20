@@ -93,6 +93,22 @@ BUILTIN_TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": _schema({"uri": {"type": "string"}, "offset": {"type": "integer", "default": 0},
                                 "limit": {"type": "integer", "default": 65536}, "save_to": {"type": "string"}}, ["uri"]),
     },
+    "agent_spawn": {
+        "description": "Start a new agent for a task (only when your creator allowed it). It works in cwd, an existing folder, "
+                       "asks the human before each tool call, and gets at most your host tools. Give it a complete prompt: "
+                       "it does not see your conversation. Returns its id; follow it with agent_list_spawned.",
+        "inputSchema": _schema({"name": {"type": "string", "description": "Short unique name, e.g. fix-login-bug."},
+                                "cwd": {"type": "string", "description": "Absolute path of the project folder it works in."},
+                                "prompt": {"type": "string", "description": "The task, complete and self-contained."},
+                                "backend": {"type": "string", "description": "claude or antigravity; omit for your own backend."},
+                                "tools": {"type": "array", "items": {"type": "string"},
+                                          "description": "Host tools to grant, a subset of yours; omit for none."}},
+                               ["name", "cwd", "prompt"]),
+    },
+    "agent_list_spawned": {
+        "description": "The agents you started, with their status and what each is doing now.",
+        "inputSchema": _schema({}),
+    },
     "board_update": {
         "description": "Change a board item: status 'claimed' (before you work on it), 'done', 'open' (release) or 'archived'; "
                        "or its note or tags.",
@@ -103,13 +119,15 @@ BUILTIN_TOOLS: dict[str, dict[str, Any]] = {
 }
 BUILTIN_NAMES = frozenset(BUILTIN_TOOLS)
 SELF_JOIN_TOOLS = frozenset({"chat_join", "chat_leave"})
+SPAWN_TOOLS = frozenset({"agent_spawn", "agent_list_spawned"})
 
 
 def listed(policy: Any) -> list[dict[str, Any]]:
     """Definitions of the built-in tools this agent's policy offers."""
     if not policy.builtin:
         return []
-    return [{"name": n, **d} for n, d in BUILTIN_TOOLS.items() if n not in SELF_JOIN_TOOLS or policy.self_join]
+    return [{"name": n, **d} for n, d in BUILTIN_TOOLS.items()
+            if (n not in SELF_JOIN_TOOLS or policy.self_join) and (n not in SPAWN_TOOLS or policy.spawn)]
 
 
 def call(manager: "AgentManager", agent: "Agent", name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -119,6 +137,8 @@ def call(manager: "AgentManager", agent: "Agent", name: str, args: dict[str, Any
             raise ValueError("Built-in tools are turned off for this agent.")
         if name in SELF_JOIN_TOOLS and not agent.access.self_join:
             raise ValueError("Your creator manages your channel membership; ask them to add or remove you.")
+        if name in SPAWN_TOOLS and not agent.access.spawn:
+            raise ValueError("Your creator has not allowed you to start agents.")
         result = _HANDLERS[name](manager, agent, args)
         return {"content": [{"type": "text", "text": json.dumps(result)}]}
     except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -193,6 +213,24 @@ def _board_fetch(m: "AgentManager", a: "Agent", args: dict[str, Any]) -> Any:
                                         str(args.get("save_to") or ""))
 
 
+def _spawn(m: "AgentManager", a: "Agent", args: dict[str, Any]) -> Any:
+    wanted = args.get("tools") or []
+    if not isinstance(wanted, list):
+        raise ValueError("tools must be a list")
+    extra = [t for t in wanted if not a.access.tool_granted(str(t))]
+    if extra:
+        raise ValueError(f"You can only grant host tools you have yourself; not granted to you: {extra}")
+    child = m.create(str(args.get("backend") or a.backend), str(args.get("name") or ""), str(args.get("cwd") or ""),
+                     tools=[str(t) for t in wanted], approval_mode="ask", prompt=str(args.get("prompt") or ""),
+                     parent=a.id)
+    return {"id": child.id, "name": child.name, "cwd": child.cwd, "status": child.status}
+
+
+def _list_spawned(m: "AgentManager", a: "Agent", args: dict[str, Any]) -> Any:
+    return [{k: s.get(k) for k in ("id", "name", "cwd", "status", "task", "status_line", "title")}
+            for s in m.summaries() if s.get("parent") == a.id]
+
+
 def _board_update(m: "AgentManager", a: "Agent", args: dict[str, Any]) -> Any:
     return m.channels.agent_board_update(a, _int(args, "item_id", 0), args.get("status"), args.get("note"), args.get("tags"))
 
@@ -202,4 +240,5 @@ _HANDLERS: dict[str, Callable[["AgentManager", "Agent", dict[str, Any]], Any]] =
     "chat_join": _join, "chat_leave": _leave, "notify_creator": _notify,
     "pod_list": _pod_list, "board_read": _board_read, "board_post_note": _board_note, "board_post_data": _board_data,
     "board_fetch": _board_fetch, "board_update": _board_update,
+    "agent_spawn": _spawn, "agent_list_spawned": _list_spawned,
 }

@@ -204,7 +204,7 @@ class AgentsWeb:
         elif action == "access":
             m.set_access(agent_id, body.get("tools"), body.get("dirs"), body.get("approval_mode"),
                          builtin=body.get("builtin"), self_join=body.get("self_join"),
-                         tool_modes=body.get("tool_modes"))
+                         tool_modes=body.get("tool_modes"), spawn=body.get("spawn"))
         elif action == "config":
             m.set_config(agent_id, str(body.get("configId", "")), str(body.get("value", "")))
         elif action == "delete":
