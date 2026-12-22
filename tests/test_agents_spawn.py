@@ -41,3 +41,18 @@ def test_spawned_agent_asks_gets_subset_of_tools_and_lists_parent(env) -> None:
     err, listing = call(env, sun, "agent_list_spawned")
     assert not err and [x["id"] for x in listing] == [child.id]
     assert call(env, sun, "agent_spawn", name="nowhere", cwd=str(env.work / "missing"), prompt="x")[0]
+
+
+def test_spawn_cwd_must_be_writable_by_the_parent(env, tmp_path) -> None:
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    sun = make(env, name="sun2", spawn=True)
+    err, text = call(env, sun, "agent_spawn", name="out", cwd=str(other), prompt="x")
+    assert err and "outside the folders you can write to" in text
+    env.m.set_access(sun.id, dirs=[{"path": str(other), "mode": "read"}])
+    assert call(env, sun, "agent_spawn", name="ro", cwd=str(other), prompt="x")[0]
+    env.m.set_access(sun.id, dirs=[{"path": str(other), "mode": "rw"}])
+    err, made = call(env, sun, "agent_spawn", name="rw", cwd=str(other / "."), prompt="x")
+    assert not err
+    err, made = call(env, sun, "agent_spawn", name="dflt", prompt="x")
+    assert not err and env.m.get(made["id"]).cwd.lower() == sun.cwd.lower()

@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Callable
 
+from mcp_host.plugins.agents.policy import RW, granted_dirs, is_within, normalize_path
+
 if TYPE_CHECKING:
     from mcp_host.plugins.agents.manager import Agent, AgentManager
 
@@ -220,7 +222,11 @@ def _spawn(m: "AgentManager", a: "Agent", args: dict[str, Any]) -> Any:
     extra = [t for t in wanted if not a.access.tool_granted(str(t))]
     if extra:
         raise ValueError(f"You can only grant host tools you have yourself; not granted to you: {extra}")
-    child = m.create(str(args.get("backend") or a.backend), str(args.get("name") or ""), str(args.get("cwd") or ""),
+    # A child gets read-write on its own working folder, so it may only work where the parent can write.
+    cwd = normalize_path(str(args.get("cwd") or "") or a.cwd, a.cwd)
+    if not any(mode == RW and is_within(cwd, d) for d, mode in granted_dirs(a.access, a.cwd)):
+        raise ValueError(f"cwd {cwd} is outside the folders you can write to; pick one of those (default: your own)")
+    child = m.create(str(args.get("backend") or a.backend), str(args.get("name") or ""), cwd,
                      tools=[str(t) for t in wanted], approval_mode="ask", prompt=str(args.get("prompt") or ""),
                      parent=a.id)
     return {"id": child.id, "name": child.name, "cwd": child.cwd, "status": child.status}
