@@ -1066,7 +1066,7 @@ class AgentManager:
         for entry in catalog if catalog is not None else self.toolbox.catalog():
             names = [f"{prefix}{entry['mcp_name']}" for prefix in _HOST_TOOL_PREFIXES]
             for r in rules:
-                if any(fnmatch.fnmatchcase(n, r["tool"]) for n in names):
+                if any(fnmatch.fnmatchcase(n, t.strip()) for n in names for t in r["tool"].split("|")):
                     out.setdefault(entry["name"], []).append(f"{r['decision']} {r['pattern']}")
         return out
 

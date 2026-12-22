@@ -97,3 +97,14 @@ def test_path_rules_ignore_slash_direction_and_cover_subfolders() -> None:
     # Shell rules keep exact, case-sensitive matching.
     b.add_rule("Bash", "git status*", ALLOW)
     assert b.evaluate("Bash", {"command": "GIT status"}, "a1")[0] == ASK
+
+
+def test_tool_alternatives_and_chained_commands() -> None:
+    b = ApprovalBroker(None)
+    b.add_rule("Bash|PowerShell", "git status*", ALLOW)
+    assert b.evaluate("PowerShell", {"command": "git status -sb"}, "a1")[0] == ALLOW
+    assert b.evaluate("Bash", {"command": "git status"}, "a1")[0] == ALLOW
+    for chained in ("git status && rm -rf x", "git status; rm x", "git status | sh", "git status > f", "git status $(rm x)"):
+        assert b.evaluate("Bash", {"command": chained}, "a1")[0] == ASK
+    b.add_rule("Bash", "*rm -rf*", DENY)
+    assert b.evaluate("Bash", {"command": "git status && rm -rf x"}, "a1")[0] == DENY

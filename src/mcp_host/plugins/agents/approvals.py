@@ -57,6 +57,10 @@ PATH_SUBJECT_TOOLS = frozenset(
 )
 
 
+# Shell syntax that joins or redirects commands: a prefix rule like "git status*" never allows these.
+_SHELL_CHAINING = ("&&", "||", ";", "|", ">", "<", "`", "$(", "\n")
+
+
 def _path_form(text: str) -> str:
     """A path (or path glob) in one comparable form: backslashes, case-folded on Windows. Globs survive."""
     text = text.replace("/", "\\")
@@ -78,7 +82,7 @@ def subject_for(tool_name: str, tool_input: dict[str, Any]) -> str:
 
 @dataclass
 class Rule:
-    tool: str  # tool name glob, e.g. "Bash", "mcp__github__*", "*"
+    tool: str  # tool name glob, e.g. "Bash", "mcp__github__*", "*"; "Edit|Write" lists alternatives
     pattern: str = "*"  # glob over the subject, e.g. "git status*"
     decision: str = ALLOW  # allow | deny
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
@@ -89,8 +93,11 @@ class Rule:
     def matches(self, tool_name: str, subject: str, task_id: str) -> bool:
         if self.task_id and self.task_id != task_id:
             return False
-        if not fnmatch.fnmatchcase(tool_name, self.tool):
+        if not any(fnmatch.fnmatchcase(tool_name, t.strip()) for t in self.tool.split("|")):
             return False
+        if (tool_name in SHELL_TOOLS and self.decision == ALLOW and self.pattern != "*"
+                and any(c in subject for c in _SHELL_CHAINING)):
+            return False  # "git status; rm -rf x" must not ride on a "git status*" rule
         if tool_name in PATH_SUBJECT_TOOLS:
             # "D:/x/*" and "d:\\x\\*" are the same rule; "*" spans subfolders, so "<folder>\\*" covers the tree.
             return fnmatch.fnmatchcase(_path_form(subject), _path_form(self.pattern))
