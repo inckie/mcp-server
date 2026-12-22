@@ -48,7 +48,19 @@ _SUBJECT_FIELDS = {
     "run_command": "CommandLine",
     "read_file": "Path",
     "write_file": "Path",
+    "edit_file": "Path",
 }
+
+# Tools whose subject is a file path: rules for them match paths, ignoring slash direction (and case on Windows).
+PATH_SUBJECT_TOOLS = frozenset(
+    tool for tool, key in _SUBJECT_FIELDS.items() if key in ("file_path", "notebook_path", "Path")
+)
+
+
+def _path_form(text: str) -> str:
+    """A path (or path glob) in one comparable form: backslashes, case-folded on Windows. Globs survive."""
+    text = text.replace("/", "\\")
+    return text.lower() if os.name == "nt" else text
 
 MODES = ("ask", "allow_reads", "allow_all", "deny_all")
 
@@ -79,6 +91,9 @@ class Rule:
             return False
         if not fnmatch.fnmatchcase(tool_name, self.tool):
             return False
+        if tool_name in PATH_SUBJECT_TOOLS:
+            # "D:/x/*" and "d:\\x\\*" are the same rule; "*" spans subfolders, so "<folder>\\*" covers the tree.
+            return fnmatch.fnmatchcase(_path_form(subject), _path_form(self.pattern))
         return fnmatch.fnmatchcase(subject, self.pattern)
 
 

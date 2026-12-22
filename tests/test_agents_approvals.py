@@ -74,3 +74,26 @@ def test_cancel_agent_requests_denies_waiters() -> None:
     b.cancel_agent_requests("a1")
     t.join(5)
     assert out[0][0] == DENY
+
+
+def test_antigravity_edit_rule_matches_by_path() -> None:
+    b = ApprovalBroker(None)
+    b.add_rule("edit_file", r"D:\proj\code\*", ALLOW)
+    call = {"Path": r"D:\proj\code\js\world.js", "Target": "a", "Replacement": "b"}
+    assert b.evaluate("edit_file", call, "a1")[0] == ALLOW
+    assert b.evaluate("edit_file", {**call, "Path": r"D:\other\x.js"}, "a1")[0] == ASK
+
+
+def test_path_rules_ignore_slash_direction_and_cover_subfolders() -> None:
+    import os
+
+    b = ApprovalBroker(None)
+    b.add_rule("Edit", "D:/proj/*", ALLOW)
+    b.add_rule("Edit", r"D:\proj\.git\*", DENY)
+    assert b.evaluate("Edit", {"file_path": r"D:\proj\a\b\c.py"}, "a1")[0] == ALLOW
+    assert b.evaluate("Edit", {"file_path": r"D:\proj\.git\config"}, "a1")[0] == DENY
+    if os.name == "nt":
+        assert b.evaluate("Edit", {"file_path": r"d:\PROJ\x.py"}, "a1")[0] == ALLOW
+    # Shell rules keep exact, case-sensitive matching.
+    b.add_rule("Bash", "git status*", ALLOW)
+    assert b.evaluate("Bash", {"command": "GIT status"}, "a1")[0] == ASK
